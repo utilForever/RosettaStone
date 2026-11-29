@@ -80,6 +80,7 @@
 #include <Rosetta/PlayMode/Agents/InformationSetSearch.hpp>
 #include <Rosetta/PlayMode/Agents/PUCTSearch.hpp>
 #include <Rosetta/PlayMode/Agents/RandomAgent.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
 #include <Rosetta/PlayMode/Auras/AdaptiveCostEffect.hpp>
 #include <Rosetta/PlayMode/Auras/AdaptiveEffect.hpp>
