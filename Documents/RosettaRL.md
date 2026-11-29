@@ -62,6 +62,9 @@ config.searchSeed = 42;
 config.startPlayer = PlayerType::PLAYER1;
 config.searchLimits = { 32, 8 };
 config.maxDecisions = 512;
+config.rootNoise = { 0.3, 0.25 }; // Dirichlet alpha and mixing fraction
+config.temperature = 1.0;
+config.temperatureTurns = 30;
 UniformEvaluator evaluator;
 const auto episode = RunSelfPlayEpisode(config, evaluator);
 if (!episode.truncated)
@@ -74,15 +77,21 @@ if (!episode.truncated)
 }
 ```
 
-Every `MAIN_ACTION` decision runs fresh information-set PUCT and applies the most-visited legal action, using the existing prior/index tie breakers. The search seed advances independently of the game's RNG. At least two simulations are required so a root action receives a visit. Depth and decision limits must be positive; exploration must be finite and nonnegative.
+Every `MAIN_ACTION` decision runs fresh information-set PUCT. Self-play mixes `(1 - fraction) * prior + fraction * Dirichlet(alpha)` into the legal root priors once, before action visits. Deeper nodes keep the evaluator's priors. Alpha must be finite and in `(0, 1000]` (`RootNoiseConfig::MAX_ALPHA`); larger values are rejected before search to avoid overflow in standard-library gamma samplers. The mixing fraction must be finite and in `[0, 1]`. A zero fraction disables noise. Gamma samples are normalized in log space to support small alpha; a single legal action keeps probability one.
+
+During game turns `1..temperatureTurns` (inclusive), actions are sampled with weights `visits^(1 / temperature)`. Unvisited actions have zero probability. After that turn, or with zero temperature, the most-visited action wins, followed by highest prior and lowest policy index. Temperature must be finite and nonnegative. The schedule counts the game's alternating player turns, starting at one, rather than decisions: multiple actions within a turn use the same temperature. Setting `temperatureTurns = 0` disables sampling. Policy targets retain the normalized visit counts, regardless of the action-selection temperature.
+
+Set `config.evaluation = true` to disable both noise and sampling and retain the existing deterministic visit/prior/index selection. Direct `SearchInformationSet` calls also remain noise-free unless given a `RootNoiseConfig`; `GetRootAction()` retains its deterministic behavior. `SampleRootAction(temperature, random)` exposes visit-count sampling and rejects a positive temperature when the root has no action visits.
+
+The search seed advances independently of the game's RNG. Noise and action sampling use separate streams derived from the search seed without advancing the simulation seed stream. At least two simulations are required so a root action receives a visit. Depth and decision limits must be positive; PUCT exploration must be finite and nonnegative.
 
 Each seat remembers its own draws. Search receives only that actor's remembered cards, public plays/burns, and public action checkpoints, never the other seat's private knowledge or either remaining deck order. The Coin has no initial-deck draw index. Public reveals remain known after cards leave the hand.
 
 The result contains one decision/sample per applied action and absolute-seat outcomes in `[PLAYER1, PLAYER2]` order. Completed games label each sample using the seat saved before its action: +1 for a win, −1 for a loss, or 0 for a draw. Reaching `maxDecisions` while the game is still running returns `truncated = true` with `PLAYING` outcomes. Those samples retain pending NaN outcomes and the codec rejects them; do not train on an unfinished episode. A terminal action exactly at the limit still produces a completed episode.
 
-The runner and evaluator API are C++ only, matching the existing search API. Finalized `.rssp` samples use the unchanged codec and can be consumed by both the C++ and Python trainers. Execution is single-threaded. Fixed game/search seeds and a deterministic evaluator reproduce actions and sample bytes within the same engine build, standard library and card data; the ambient RNG is preserved. Root noise, temperature schedules and replay storage belong to the following Phase 5 issues.
+The runner and evaluator API are C++ only, matching the existing search API. Finalized `.rssp` samples use the unchanged codec and can be consumed by both the C++ and Python trainers. Execution is single-threaded. Fixed game/search seeds and a deterministic evaluator reproduce actions and sample bytes within the same engine build, standard library and card data; the ambient RNG is preserved. Replay storage belongs to the following Phase 5 issue.
 
-Run the focused smoke and boundary tests with `UnitTests --test-case="[SelfPlayEpisode]*"`.
+Run the focused smoke, noise, temperature and boundary tests with `UnitTests --test-case="[SelfPlayEpisode]*,[InformationSetSearch]*"`.
 
 ## Self-play sample v1
 
