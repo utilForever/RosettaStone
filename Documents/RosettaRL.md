@@ -30,6 +30,60 @@ The fixed MVP architecture applies `sign(x) * log1p(abs(x))` in float32, then co
 
 Call `torch::manual_seed(seed)` before construction for reproducible CPU initialization. Fixed seeds reproduce parameters and outputs for the same CPU batch and LibTorch environment; cross-version or CPU/CUDA bitwise parity is not promised. Use normal `model->to(torch::kCUDA)` and move the input tensor to the same device. All layers participate in `parameters()` and native LibTorch archives.
 
+## Fixed-deck self-play episodes
+
+The core C++ API in `<Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>` runs one complete mirror match without LibTorch. `FixedDeckMirrorConfig` initializes card data on first use and supplies both seats with the same Wild Mage deck: two copies of each card below. Shuffling uses the game seed. The fixed mulligan policy keeps every opening card (`skipMulligan = true`), with the normal Coin for the second player.
+
+| Card ID   | Card                |
+| --------- | ------------------- |
+| `CS2_168` | Murloc Raider       |
+| `CS2_171` | Stonetusk Boar      |
+| `CS2_172` | Bloodfen Raptor     |
+| `CS2_120` | River Crocolisk     |
+| `CS2_173` | Bluegill Warrior    |
+| `CS2_125` | Ironfur Grizzly     |
+| `CS2_118` | Magma Rager         |
+| `CS2_182` | Chillwind Yeti      |
+| `CS2_179` | Sen'jin Shieldmasta |
+| `CS2_119` | Oasis Snapjaw       |
+| `CS2_200` | Boulderfist Ogre    |
+| `CS2_201` | Core Hound          |
+| `CS2_131` | Stormwind Knight    |
+| `CS2_029` | Fireball            |
+| `CS2_032` | Flamestrike         |
+
+These cards use deterministic effects and ordinary turn-start draws. The fixture has no secrets, choices, generated cards, extra draws or hand/deck transformations. Its draw tracking relies on these restrictions; changing the deck requires reviewing them and the observation/determinization contracts.
+
+```cpp
+using namespace RosettaStone::PlayMode;
+SelfPlayEpisodeConfig config;
+config.gameSeed = 1078;
+config.searchSeed = 42;
+config.startPlayer = PlayerType::PLAYER1;
+config.searchLimits = { 32, 8 };
+config.maxDecisions = 512;
+UniformEvaluator evaluator;
+const auto episode = RunSelfPlayEpisode(config, evaluator);
+if (!episode.truncated)
+{
+    for (const auto& decision : episode.decisions)
+    {
+        const std::string bytes = decision.sample.Serialize();
+        // Write bytes as one .rssp file for either trainer.
+    }
+}
+```
+
+Every `MAIN_ACTION` decision runs fresh information-set PUCT and applies the most-visited legal action, using the existing prior/index tie breakers. The search seed advances independently of the game's RNG. At least two simulations are required so a root action receives a visit. Depth and decision limits must be positive; exploration must be finite and nonnegative.
+
+Each seat remembers its own draws. Search receives only that actor's remembered cards, public plays/burns, and public action checkpoints, never the other seat's private knowledge or either remaining deck order. The Coin has no initial-deck draw index. Public reveals remain known after cards leave the hand.
+
+The result contains one decision/sample per applied action and absolute-seat outcomes in `[PLAYER1, PLAYER2]` order. Completed games label each sample using the seat saved before its action: +1 for a win, −1 for a loss, or 0 for a draw. Reaching `maxDecisions` while the game is still running returns `truncated = true` with `PLAYING` outcomes. Those samples retain pending NaN outcomes and the codec rejects them; do not train on an unfinished episode. A terminal action exactly at the limit still produces a completed episode.
+
+The runner and evaluator API are C++ only, matching the existing search API. Finalized `.rssp` samples use the unchanged codec and can be consumed by both the C++ and Python trainers. Execution is single-threaded. Fixed game/search seeds and a deterministic evaluator reproduce actions and sample bytes within the same engine build, standard library and card data; the ambient RNG is preserved. Root noise, temperature schedules and replay storage belong to the following Phase 5 issues.
+
+Run the focused smoke and boundary tests with `UnitTests --test-case="[SelfPlayEpisode]*"`.
+
 ## Self-play sample v1
 
 One sample records one decision. The observation belongs to the player who made that decision. Save that player's seat alongside the pending sample until the game ends. Label every decision by that seat with +1 for a win, 0 for a draw or −1 for a loss. A player can make several consecutive decisions in one turn.

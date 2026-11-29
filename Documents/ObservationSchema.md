@@ -2,7 +2,7 @@
 
 `Includes/Rosetta/PlayMode/Games/Observation.hpp` defines the C++ storage contract for [#1063](https://github.com/utilForever/RosettaStone/issues/1063) and declares `Observation EncodeObservation(const Game&)`, implemented for [#1064](https://github.com/utilForever/RosettaStone/issues/1064). The encoder reads the current player's decision without advancing the game. [Policy actions v1](PolicyActions.md) defines the paired indices and legal-action masks for [#1065](https://github.com/utilForever/RosettaStone/issues/1065). Python exposure is deferred and must preserve this contract with parity tests when added.
 
-The initial target is a fixed-deck PlayMode mirror match. No particular deck has been selected yet. A deck must fit the capabilities below; this schema does not promise support for arbitrary cards or a complete Markov state. Card behavior must come from generic metadata and engine state, never branches on fixed-deck card IDs.
+The initial target is a fixed-deck PlayMode mirror match using the [Mage MVP fixture](RosettaRL.md#fixed-deck-self-play-episodes). A deck must fit the capabilities below; this schema does not promise support for arbitrary cards or a complete Markov state. Card behavior must come from generic metadata and engine state, never branches on fixed-deck card IDs.
 
 ## Representation and ordering
 
