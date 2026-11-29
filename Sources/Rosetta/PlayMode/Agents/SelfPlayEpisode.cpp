@@ -6,6 +6,7 @@
 #include <Rosetta/PlayMode/Zones/DeckZone.hpp>
 
 #include <cmath>
+#include <random>
 #include <stdexcept>
 #include <utility>
 
@@ -55,7 +56,8 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
 {
     if (config.searchLimits.maxSimulations < 2 ||
         config.searchLimits.maxDepth == 0 || config.maxDecisions == 0 ||
-        !std::isfinite(config.exploration) || config.exploration < 0.0)
+        !std::isfinite(config.exploration) || config.exploration < 0.0 ||
+        !std::isfinite(config.temperature) || config.temperature < 0.0)
     {
         throw std::invalid_argument(
             "Invalid self-play search or safety limits");
@@ -66,6 +68,8 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
 
     ReplayGame game(information.config, config.gameSeed);
     Random::engine_type searchSeeds(config.searchSeed);
+    std::seed_seq actionSeed{ config.searchSeed, 1u };
+    Random::engine_type actionRandom(actionSeed);
     SelfPlayEpisodeResult result;
 
     std::array<std::array<int, START_DECK_SIZE>, 2> privateDraws{};
@@ -116,9 +120,18 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
         const PolicyActions policy(game.GetGame());
         const auto search = SearchInformationSet(
             information, evaluator, config.searchLimits,
-            static_cast<unsigned int>(searchSeeds()), config.exploration);
+            static_cast<unsigned int>(searchSeeds()), config.exploration,
+            config.evaluation ? std::nullopt
+                              : std::make_optional(config.rootNoise));
 
-        const auto index = search.GetRootAction().value();
+        const auto turn = static_cast<std::size_t>(
+            information.observation.turn[ObservationSchema::TURN_NUMBER]);
+        const double temperature =
+            !config.evaluation && turn <= config.temperatureTurns
+                ? config.temperature
+                : 0.0;
+        const auto index =
+            search.SampleRootAction(temperature, actionRandom).value();
         const auto action = policy.Decode(index);
         SelfPlaySample sample{
             FlattenObservation(information.observation), policy.GetLegalMask(),
