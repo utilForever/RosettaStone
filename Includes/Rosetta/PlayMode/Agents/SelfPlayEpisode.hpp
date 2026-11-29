@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Chris Ohk
+
+#ifndef ROSETTASTONE_PLAYMODE_SELF_PLAY_EPISODE_HPP
+#define ROSETTASTONE_PLAYMODE_SELF_PLAY_EPISODE_HPP
+
+#include <Rosetta/PlayMode/Agents/InformationSetSearch.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
+
+namespace RosettaStone::PlayMode
+{
+//! The Wild Mage MVP fixture: two copies of each of 15 deterministic cards.
+//! Both seats shuffle the same deck and keep every opening card.
+//! Initializes card data on first use.
+//! Only PLAYER1 and PLAYER2 are accepted as the starting seat.
+GameConfig FixedDeckMirrorConfig(PlayerType startPlayer);
+
+struct SelfPlayEpisodeConfig
+{
+    unsigned int gameSeed = 0;
+    unsigned int searchSeed = 0;
+    PlayerType startPlayer = PlayerType::PLAYER1;
+    PUCTSearchLimits searchLimits{ 32, 8 };
+    double exploration = 1.0;
+    std::size_t maxDecisions = 512;
+};
+
+//! The seat and policy index belong to the state before applying the action.
+struct SelfPlayDecision
+{
+    PlayerType player;
+    std::size_t actionIndex;
+    SelfPlaySample sample;
+};
+
+struct SelfPlayEpisodeResult
+{
+    //! Absolute seats [PLAYER1, PLAYER2]. PLAYING on a safety cutoff.
+    std::array<PlayState, 2> outcomes;
+    bool truncated = false;
+    //! One entry per applied decision, in order. On a cutoff, samples remain
+    //! pending (NaN outcome) and cannot be serialized for training.
+    std::vector<SelfPlayDecision> decisions;
+};
+
+//! Runs the fixed fixture with fresh information-set PUCT at every decision.
+//! Search sees only the actor's remembered draws and public reveals/history.
+//! Requires at least two simulations, positive depth and decision limits,
+//! and finite nonnegative exploration; invalid settings throw invalid_argument.
+//! Terminal samples use the saved actor's outcome, including zero for a draw.
+//! Safety cutoffs are not adjudicated as draws. Errors propagate without a
+//! partial result. Single-threaded; reproducible with a deterministic evaluator
+//! under ReplayGame's same-build limits. Does not consume the ambient RNG.
+SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
+                                         BatchedEvaluator& evaluator);
+}  // namespace RosettaStone::PlayMode
+
+#endif  // ROSETTASTONE_PLAYMODE_SELF_PLAY_EPISODE_HPP
