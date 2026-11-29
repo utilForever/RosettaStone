@@ -9,6 +9,17 @@
 
 namespace RosettaStone::PlayMode
 {
+//! Self-play mixes (1 - fraction) * prior + fraction * Dirichlet(alpha).
+//! Alpha must be finite and in (0, MAX_ALPHA]; fraction must be in [0, 1].
+struct RootNoiseConfig
+{
+    //! Keep gamma sampling away from extreme standard-library parameters.
+    static constexpr double MAX_ALPHA = 1000.0;
+
+    double alpha = 0.3;
+    double fraction = 0.25;
+};
+
 //! Root statistics in the root actor's perspective, sorted by policy index.
 //! Actions aggregate all sampled outcomes; their children are not exported
 //! and terminal/evaluation/expanded fields are unused. The initial root
@@ -37,10 +48,12 @@ struct InformationSetSearchResult
 //! FixedDeckInformationSet and observation/policy restrictions apply;
 //! unsupported states throw, without returning a result. Single-threaded, with
 //! ReplayGame's same-build reproducibility limits and a deterministic
-//! evaluator.
+//! evaluator. Evaluation omits rootNoise. Self-play may opt in to noise once
+//! at root expansion, over legal actions only, using a separate seeded stream.
 InformationSetSearchResult SearchInformationSet(
     const FixedDeckInformationSet& information, BatchedEvaluator& evaluator,
-    PUCTSearchLimits limits, unsigned int seed, double exploration = 1.0);
+    PUCTSearchLimits limits, unsigned int seed, double exploration = 1.0,
+    std::optional<RootNoiseConfig> rootNoise = std::nullopt);
 }  // namespace RosettaStone::PlayMode
 
 #endif  // ROSETTASTONE_PLAYMODE_INFORMATION_SET_SEARCH_HPP
