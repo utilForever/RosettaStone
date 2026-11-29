@@ -901,3 +901,84 @@ TEST_CASE("[InformationSetSearch] - NoiseHandlesSmallAlphaAndSingleLegalAction")
     CHECK_EQ(single.actions.front().prior, 1.0);
     CHECK_EQ(single.GetRootAction(), PolicySchema::END_TURN);
 }
+
+TEST_CASE("[InformationSetSearch] - TemperatureUsesVisitsAndSeededSampling")
+{
+    InformationSetSearchResult result;
+    result.actions.resize(3);
+    result.actions[0].actionIndex = 4;
+    result.actions[0].visitCount = 1;
+    result.actions[0].prior = 0.9;
+    result.actions[1].actionIndex = 12;
+    result.actions[1].visitCount = 9;
+    result.actions[1].prior = 0.1;
+    result.actions[2].actionIndex = 21;
+
+    Random::engine_type random(1079);
+    const auto initial = random;
+
+    CHECK_EQ(result.SampleRootAction(0.0, random), 12);
+    CHECK(random == initial);
+
+    for (const double temperature : { 1.0, 2.0, 1e300 })
+    {
+        Random::engine_type first(1079);
+        Random::engine_type repeated(1079);
+        std::size_t lowVisits = 0;
+        bool reproduced = true;
+        bool visitedOnly = true;
+
+        for (int draw = 0; draw < 4096; ++draw)
+        {
+            const auto index = result.SampleRootAction(temperature, first);
+
+            reproduced &=
+                index == result.SampleRootAction(temperature, repeated);
+            visitedOnly &= index == 4 || index == 12;
+            lowVisits += index == 4;
+        }
+
+        const double expected = temperature == 1.0   ? 0.1
+                                : temperature == 2.0 ? 0.25
+                                                     : 0.5;
+
+        CHECK(reproduced);
+        CHECK(visitedOnly);
+        CHECK_LT(std::abs(lowVisits / 4096.0 - expected), 0.04);
+    }
+
+    CHECK_EQ(
+        result.SampleRootAction(std::numeric_limits<double>::min(), random),
+        12);
+
+    result.actions[0].visitCount = 9;
+    CHECK_EQ(result.SampleRootAction(0.0, random), 4);
+
+    result.actions[1].prior = 0.9;
+    CHECK_EQ(result.SampleRootAction(0.0, random), 4);
+
+    for (auto& action : result.actions)
+    {
+        action.visitCount = 0;
+    }
+
+    CHECK_THROWS_AS(result.SampleRootAction(1.0, random),
+                    std::invalid_argument);
+    CHECK_EQ(result.SampleRootAction(0.0, random), 4);
+
+    const auto beforeInvalid = random;
+
+    for (const double temperature :
+         { -1.0, std::numeric_limits<double>::infinity(),
+           std::numeric_limits<double>::quiet_NaN() })
+    {
+        CHECK_THROWS_AS(result.SampleRootAction(temperature, random),
+                        std::invalid_argument);
+    }
+
+    result.actions.clear();
+
+    CHECK_FALSE(result.SampleRootAction(0.0, random));
+    CHECK_FALSE(result.SampleRootAction(1.0, random));
+    CHECK(random == beforeInvalid);
+}

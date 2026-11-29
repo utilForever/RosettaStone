@@ -152,6 +152,47 @@ std::optional<std::size_t> InformationSetSearchResult::GetRootAction() const
     return best->actionIndex;
 }
 
+std::optional<std::size_t> InformationSetSearchResult::SampleRootAction(
+    double temperature, Random::engine_type& random) const
+{
+    if (!std::isfinite(temperature) || temperature < 0.0)
+    {
+        throw std::invalid_argument("Invalid root action temperature");
+    }
+
+    if (temperature == 0.0 || actions.empty())
+    {
+        return GetRootAction();
+    }
+
+    const auto maxVisits =
+        std::ranges::max_element(actions, {}, &PUCTNode::visitCount)
+            ->visitCount;
+
+    if (maxVisits == 0)
+    {
+        throw std::invalid_argument("Root action sampling needs action visits");
+    }
+
+    std::vector<double> weights;
+    weights.reserve(actions.size());
+
+    for (const auto& action : actions)
+    {
+        // Scale by the maximum before exponentiation to avoid overflow.
+        weights.push_back(
+            action.visitCount == 0
+                ? 0.0
+                : std::exp(std::log(static_cast<double>(action.visitCount) /
+                                    maxVisits) /
+                           temperature));
+    }
+
+    std::discrete_distribution<std::size_t> distribution(weights.begin(),
+                                                         weights.end());
+    return actions[distribution(random)].actionIndex;
+}
+
 InformationSetSearchResult SearchInformationSet(
     const FixedDeckInformationSet& information, BatchedEvaluator& evaluator,
     PUCTSearchLimits limits, unsigned int seed, double exploration,

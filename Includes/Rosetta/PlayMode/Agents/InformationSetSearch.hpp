@@ -31,6 +31,13 @@ struct InformationSetSearchResult
 
     //! Most visits, then highest prior, then lowest policy index.
     std::optional<std::size_t> GetRootAction() const;
+
+    //! Samples visits^(1 / temperature); unvisited actions have zero weight.
+    //! Zero temperature uses GetRootAction without consuming randomness.
+    //! Temperature must be finite and nonnegative. Positive temperature with
+    //! no action visits throws invalid_argument; empty roots return nullopt.
+    std::optional<std::size_t> SampleRootAction(
+        double temperature, Random::engine_type& random) const;
 };
 
 //! Sequential root-sampling search.
