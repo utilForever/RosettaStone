@@ -8,6 +8,7 @@
 #include <Rosetta/PlayMode/Tasks/SimpleTasks/EnqueueTask.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <set>
 #include <string_view>
@@ -763,4 +764,221 @@ TEST_CASE("[InformationSetSearch] - LimitsValidationAndRootOnlyBudget")
     CHECK_THROWS_AS(SearchInformationSet(invalid, evaluator, { 2, 1 }, 0),
                     std::invalid_argument);
     CHECK(Random::engine() == ambient);
+}
+
+TEST_CASE("[InformationSetSearch] - RootNoiseIsLegalNormalizedAndAppliedOnce")
+{
+    const auto config = MirrorConfig(PlayerType::PLAYER1);
+    ReplayGame real(config, 0);
+    const auto information = Opening(config, real);
+    const auto mask = PolicyActions(real.GetGame()).GetLegalMask();
+
+    RecordingEvaluator evaluator;
+    evaluator.onlyAction = PolicySchema::END_TURN;
+
+    const auto ambient = Random::engine();
+
+    const auto evaluation =
+        SearchInformationSet(information, evaluator, { 32, 2 }, 1079);
+    const auto disabled =
+        SearchInformationSet(information, evaluator, { 32, 2 }, 1079, 1.0,
+                             RootNoiseConfig{ 0.3, 0.0 });
+
+    CheckSame(evaluation, disabled);
+    CHECK_EQ(evaluation.GetRootAction(), PolicySchema::END_TURN);
+
+    const auto noisy = SearchInformationSet(information, evaluator, { 32, 2 },
+                                            1079, 1.0, RootNoiseConfig{});
+    const auto repeated = SearchInformationSet(
+        information, evaluator, { 32, 2 }, 1079, 1.0, RootNoiseConfig{});
+
+    CheckSame(noisy, repeated);
+
+    const auto pure =
+        SearchInformationSet(information, evaluator, { 1, 1 }, 1079, 1.0,
+                             RootNoiseConfig{ 0.3, 1.0 });
+    const auto otherSeed = SearchInformationSet(
+        information, evaluator, { 1, 1 }, 1080, 1.0, RootNoiseConfig{});
+
+    REQUIRE_EQ(noisy.actions.size(), std::ranges::count(mask, 1));
+    REQUIRE_EQ(noisy.actions.size(), pure.actions.size());
+    REQUIRE_EQ(noisy.actions.size(), otherSeed.actions.size());
+
+    double total = 0.0;
+    double pureTotal = 0.0;
+    bool changed = false;
+
+    for (std::size_t i = 0; i < noisy.actions.size(); ++i)
+    {
+        const auto& action = noisy.actions[i];
+
+        CHECK_EQ(mask[action.actionIndex], 1);
+        CHECK(std::isfinite(action.prior));
+        CHECK_GT(action.prior, 0.0);
+        CHECK_LE(action.prior, 1.0);
+        CHECK_EQ(action.prior,
+                 doctest::Approx(0.75 * evaluation.actions[i].prior +
+                                 0.25 * pure.actions[i].prior));
+        total += action.prior;
+        pureTotal += pure.actions[i].prior;
+        changed |= action.prior != otherSeed.actions[i].prior;
+    }
+
+    CHECK_EQ(total, doctest::Approx(1.0));
+    CHECK_EQ(pureTotal, doctest::Approx(1.0));
+    CHECK(changed);
+    CHECK(std::ranges::any_of(noisy.actions, [](const auto& action) {
+        return action.actionIndex != PolicySchema::END_TURN &&
+               action.visitCount > 0;
+    }));
+    CHECK(Random::engine() == ambient);
+
+    const auto evaluations = evaluator.observations.size();
+
+    for (const double alpha :
+         { 0.0, -1.0,
+           std::nextafter(RootNoiseConfig::MAX_ALPHA,
+                          std::numeric_limits<double>::infinity()),
+           1e308, std::numeric_limits<double>::max(),
+           std::numeric_limits<double>::infinity(),
+           std::numeric_limits<double>::quiet_NaN() })
+    {
+        CHECK_THROWS_AS(
+            SearchInformationSet(information, evaluator, { 1, 1 }, 0, 1.0,
+                                 RootNoiseConfig{ alpha, 0.25 }),
+            std::invalid_argument);
+    }
+
+    CHECK_EQ(evaluator.observations.size(), evaluations);
+    CHECK(Random::engine() == ambient);
+
+    for (const double fraction :
+         { -0.1, 1.1, std::numeric_limits<double>::infinity(),
+           std::numeric_limits<double>::quiet_NaN() })
+    {
+        CHECK_THROWS_AS(
+            SearchInformationSet(information, evaluator, { 1, 1 }, 0, 1.0,
+                                 RootNoiseConfig{ 0.3, fraction }),
+            std::invalid_argument);
+    }
+}
+
+TEST_CASE("[InformationSetSearch] - NoiseHandlesSmallAlphaAndSingleLegalAction")
+{
+    auto config = MirrorConfig(PlayerType::PLAYER1);
+    ReplayGame real(config, 0);
+    const auto information = Opening(config, real);
+    UniformEvaluator evaluator;
+
+    for (const double alpha : { std::numeric_limits<double>::min(), 0.01, 1.0,
+                                RootNoiseConfig::MAX_ALPHA })
+    {
+        const auto result =
+            SearchInformationSet(information, evaluator, { 1, 1 }, 1079, 1.0,
+                                 RootNoiseConfig{ alpha, 1.0 });
+        double total = 0.0;
+
+        for (const auto& action : result.actions)
+        {
+            CHECK(std::isfinite(action.prior));
+            CHECK_GE(action.prior, 0.0);
+
+            total += action.prior;
+        }
+
+        CHECK_EQ(total, doctest::Approx(1.0));
+    }
+
+    config.player1Deck.fill(Cards::FindCardByID("CS2_200"));
+    config.player2Deck = config.player1Deck;
+
+    ReplayGame onlyEndTurn(config, 0);
+    const auto single = SearchInformationSet(
+        Opening(config, onlyEndTurn), evaluator, { 1, 1 }, 1079, 1.0,
+        RootNoiseConfig{ std::numeric_limits<double>::min(), 1.0 });
+
+    REQUIRE_EQ(single.actions.size(), 1);
+    CHECK_EQ(single.actions.front().prior, 1.0);
+    CHECK_EQ(single.GetRootAction(), PolicySchema::END_TURN);
+}
+
+TEST_CASE("[InformationSetSearch] - TemperatureUsesVisitsAndSeededSampling")
+{
+    InformationSetSearchResult result;
+    result.actions.resize(3);
+    result.actions[0].actionIndex = 4;
+    result.actions[0].visitCount = 1;
+    result.actions[0].prior = 0.9;
+    result.actions[1].actionIndex = 12;
+    result.actions[1].visitCount = 9;
+    result.actions[1].prior = 0.1;
+    result.actions[2].actionIndex = 21;
+
+    Random::engine_type random(1079);
+    const auto initial = random;
+
+    CHECK_EQ(result.SampleRootAction(0.0, random), 12);
+    CHECK(random == initial);
+
+    for (const double temperature : { 1.0, 2.0, 1e300 })
+    {
+        Random::engine_type first(1079);
+        Random::engine_type repeated(1079);
+        std::size_t lowVisits = 0;
+        bool reproduced = true;
+        bool visitedOnly = true;
+
+        for (int draw = 0; draw < 4096; ++draw)
+        {
+            const auto index = result.SampleRootAction(temperature, first);
+
+            reproduced &=
+                index == result.SampleRootAction(temperature, repeated);
+            visitedOnly &= index == 4 || index == 12;
+            lowVisits += index == 4;
+        }
+
+        const double expected = temperature == 1.0   ? 0.1
+                                : temperature == 2.0 ? 0.25
+                                                     : 0.5;
+
+        CHECK(reproduced);
+        CHECK(visitedOnly);
+        CHECK_LT(std::abs(lowVisits / 4096.0 - expected), 0.04);
+    }
+
+    CHECK_EQ(
+        result.SampleRootAction(std::numeric_limits<double>::min(), random),
+        12);
+
+    result.actions[0].visitCount = 9;
+    CHECK_EQ(result.SampleRootAction(0.0, random), 4);
+
+    result.actions[1].prior = 0.9;
+    CHECK_EQ(result.SampleRootAction(0.0, random), 4);
+
+    for (auto& action : result.actions)
+    {
+        action.visitCount = 0;
+    }
+
+    CHECK_THROWS_AS(result.SampleRootAction(1.0, random),
+                    std::invalid_argument);
+    CHECK_EQ(result.SampleRootAction(0.0, random), 4);
+
+    const auto beforeInvalid = random;
+
+    for (const double temperature :
+         { -1.0, std::numeric_limits<double>::infinity(),
+           std::numeric_limits<double>::quiet_NaN() })
+    {
+        CHECK_THROWS_AS(result.SampleRootAction(temperature, random),
+                        std::invalid_argument);
+    }
+
+    result.actions.clear();
+
+    CHECK_FALSE(result.SampleRootAction(0.0, random));
+    CHECK_FALSE(result.SampleRootAction(1.0, random));
+    CHECK(random == beforeInvalid);
 }

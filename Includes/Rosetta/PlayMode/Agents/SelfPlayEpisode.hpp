@@ -22,6 +22,13 @@ struct SelfPlayEpisodeConfig
     PUCTSearchLimits searchLimits{ 32, 8 };
     double exploration = 1.0;
     std::size_t maxDecisions = 512;
+    //! Evaluation disables root noise and always uses GetRootAction.
+    bool evaluation = false;
+    RootNoiseConfig rootNoise;
+    //! Use this temperature for game turns 1..temperatureTurns, then zero.
+    //! A turn can contain several decisions; zero turns disables sampling.
+    double temperature = 1.0;
+    std::size_t temperatureTurns = 30;
 };
 
 //! The seat and policy index belong to the state before applying the action.
@@ -45,7 +52,8 @@ struct SelfPlayEpisodeResult
 //! Runs the fixed fixture with fresh information-set PUCT at every decision.
 //! Search sees only the actor's remembered draws and public reveals/history.
 //! Requires at least two simulations, positive depth and decision limits,
-//! and finite nonnegative exploration; invalid settings throw invalid_argument.
+//! and finite nonnegative exploration/temperature. Self-play also validates
+//! rootNoise; invalid settings throw invalid_argument.
 //! Terminal samples use the saved actor's outcome, including zero for a draw.
 //! Safety cutoffs are not adjudicated as draws. Errors propagate without a
 //! partial result. Single-threaded; reproducible with a deterministic evaluator

@@ -170,6 +170,7 @@ TEST_CASE("[SelfPlayEpisode] - DeterministicUniformEpisode")
     for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
     {
         SelfPlayEpisodeConfig config;
+        config.evaluation = true;
         config.gameSeed = 1078;
         config.searchSeed = 42;
         config.startPlayer = starter;
@@ -219,6 +220,7 @@ TEST_CASE("[SelfPlayEpisode] - DeterministicUniformEpisode")
 TEST_CASE("[SelfPlayEpisode] - PlaysAndConsecutiveDecisionsKeepDrawKnowledge")
 {
     SelfPlayEpisodeConfig config;
+    config.evaluation = true;
     config.gameSeed = 1078;
     config.searchSeed = 19;
     config.searchLimits = { 2, 1 };
@@ -248,6 +250,7 @@ TEST_CASE("[SelfPlayEpisode] - OpponentPrivateDrawsStayUnknownToSearch")
     for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
     {
         SelfPlayEpisodeConfig config;
+        config.evaluation = true;
         config.gameSeed = 1078;
         config.searchSeed = 42;
         config.startPlayer = starter;
@@ -344,4 +347,187 @@ TEST_CASE("[SelfPlayEpisode] - SafetyCutoffAndInvalidSettings")
 
     CHECK_THROWS_AS(RunSelfPlayEpisode(invalid, evaluator),
                     std::invalid_argument);
+
+    for (const double temperature :
+         { -1.0, std::numeric_limits<double>::infinity(),
+           std::numeric_limits<double>::quiet_NaN() })
+    {
+        invalid = config;
+        invalid.temperature = temperature;
+
+        CHECK_THROWS_AS(RunSelfPlayEpisode(invalid, evaluator),
+                        std::invalid_argument);
+    }
+
+    for (const double alpha : { 0.0, 1e308 })
+    {
+        invalid = config;
+        invalid.rootNoise.alpha = alpha;
+
+        CHECK_THROWS_AS(RunSelfPlayEpisode(invalid, evaluator),
+                        std::invalid_argument);
+    }
+}
+
+TEST_CASE("[SelfPlayEpisode] - SeededExplorationEpisode")
+{
+    SelfPlayEpisodeConfig config;
+    config.gameSeed = 1078;
+    config.searchSeed = 42;
+    config.searchLimits = { 3, 1 };
+    config.temperatureTurns = 12;
+
+    UniformEvaluator evaluator;
+    const auto ambient = Random::engine();
+    const auto episode = RunSelfPlayEpisode(config, evaluator);
+    const auto repeated = RunSelfPlayEpisode(config, evaluator);
+
+    REQUIRE_FALSE(episode.truncated);
+    CHECK(episode.outcomes == repeated.outcomes);
+    REQUIRE_EQ(episode.decisions.size(), repeated.decisions.size());
+    CheckEpisode(config, episode);
+    CHECK(std::ranges::any_of(episode.decisions, [](const auto& decision) {
+        return std::ranges::count_if(
+                   decision.sample.policyTarget,
+                   [](float probability) { return probability > 0.0f; }) > 1;
+    }));
+
+    for (std::size_t i = 0; i < episode.decisions.size(); ++i)
+    {
+        const auto& decision = episode.decisions[i];
+
+        CHECK_EQ(decision.actionIndex, repeated.decisions[i].actionIndex);
+        CHECK_EQ(decision.sample.Serialize(),
+                 repeated.decisions[i].sample.Serialize());
+    }
+
+    CHECK(Random::engine() == ambient);
+}
+
+TEST_CASE("[SelfPlayEpisode] - TemperatureChangesAfterTheConfiguredTurn")
+{
+    SelfPlayEpisodeConfig config;
+    config.gameSeed = 1078;
+    config.searchLimits = { 8, 1 };
+    config.maxDecisions = 20;
+    config.rootNoise.fraction = 0.0;
+    config.temperatureTurns = 100;
+
+    constexpr std::size_t lastWarmTurn = 4;
+    UniformEvaluator evaluator;
+
+    const auto turnOf = [](const auto& decision) {
+        return static_cast<std::size_t>(
+            decision.sample.observation[1 + ObservationSchema::TURN_NUMBER]);
+    };
+    // Uniform priors break equal visits toward the lowest policy index.
+    const auto greedyAction = [](const auto& decision) {
+        const auto& target = decision.sample.policyTarget;
+        return static_cast<std::size_t>(std::ranges::max_element(target) -
+                                        target.begin());
+    };
+
+    bool coveredBoundary = false;
+
+    for (unsigned int seed = 0; seed < 64 && !coveredBoundary; ++seed)
+    {
+        config.searchSeed = seed;
+        const auto warm = RunSelfPlayEpisode(config, evaluator);
+        std::size_t warmDecisions = 0;
+        bool lateSample = false;
+        std::size_t coldIndex = 0;
+
+        // Find a distinguishing sample without assuming a library's RNG
+        // mapping.
+        for (; coldIndex < warm.decisions.size(); ++coldIndex)
+        {
+            const auto& decision = warm.decisions[coldIndex];
+
+            if (turnOf(decision) > lastWarmTurn)
+            {
+                break;
+            }
+
+            if (turnOf(decision) == lastWarmTurn)
+            {
+                ++warmDecisions;
+                lateSample |= coldIndex + 1 > lastWarmTurn &&
+                              decision.actionIndex != greedyAction(decision);
+            }
+        }
+
+        if (warmDecisions < 2 || !lateSample ||
+            coldIndex == warm.decisions.size() ||
+            warm.decisions[coldIndex].actionIndex ==
+                greedyAction(warm.decisions[coldIndex]))
+        {
+            continue;
+        }
+
+        auto scheduledConfig = config;
+        scheduledConfig.temperatureTurns = lastWarmTurn;
+        scheduledConfig.maxDecisions = coldIndex + 1;
+
+        const auto scheduled = RunSelfPlayEpisode(scheduledConfig, evaluator);
+
+        REQUIRE_EQ(scheduled.decisions.size(), coldIndex + 1);
+
+        for (std::size_t i = 0; i <= coldIndex; ++i)
+        {
+            CHECK(scheduled.decisions[i].sample.observation ==
+                  warm.decisions[i].sample.observation);
+            CHECK(scheduled.decisions[i].sample.policyTarget ==
+                  warm.decisions[i].sample.policyTarget);
+
+            if (i < coldIndex)
+            {
+                CHECK_EQ(scheduled.decisions[i].actionIndex,
+                         warm.decisions[i].actionIndex);
+            }
+        }
+
+        const auto& cold = scheduled.decisions[coldIndex];
+
+        CHECK_EQ(turnOf(cold), lastWarmTurn + 1);
+        CHECK_EQ(cold.actionIndex, greedyAction(cold));
+        CHECK_NE(cold.actionIndex, warm.decisions[coldIndex].actionIndex);
+
+        coveredBoundary = true;
+    }
+
+    CHECK(coveredBoundary);
+}
+
+TEST_CASE("[SelfPlayEpisode] - EvaluationIgnoresExplorationControls")
+{
+    SelfPlayEpisodeConfig config;
+    config.gameSeed = 1078;
+    config.searchSeed = 42;
+    config.searchLimits = { 8, 1 };
+    config.maxDecisions = 8;
+    config.evaluation = true;
+    config.rootNoise = { 0.01, 1.0 };
+    config.temperature = 100.0;
+
+    UniformEvaluator evaluator;
+
+    const auto evaluation = RunSelfPlayEpisode(config, evaluator);
+    config.evaluation = false;
+    config.rootNoise.fraction = 0.0;
+    config.temperatureTurns = 0;
+
+    const auto disabled = RunSelfPlayEpisode(config, evaluator);
+
+    REQUIRE_EQ(evaluation.decisions.size(), disabled.decisions.size());
+
+    for (std::size_t i = 0; i < evaluation.decisions.size(); ++i)
+    {
+        const auto& decision = evaluation.decisions[i];
+
+        CHECK_EQ(decision.actionIndex, disabled.decisions[i].actionIndex);
+        CHECK(decision.sample.policyTarget ==
+              disabled.decisions[i].sample.policyTarget);
+        CHECK_EQ(decision.sample.policyTarget[decision.actionIndex],
+                 *std::ranges::max_element(decision.sample.policyTarget));
+    }
 }
