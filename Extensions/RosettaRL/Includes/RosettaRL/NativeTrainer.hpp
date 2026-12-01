@@ -22,7 +22,7 @@ std::array<torch::Tensor, 3> ComputeTrainingLosses(
     const std::pair<torch::Tensor, torch::Tensor>& predictions,
     const torch::Tensor& policyTargets, const torch::Tensor& outcomes);
 
-//! Reads one self-play sample or native tensor archive as a CPU training batch.
+//! Reads one self-play sample, replay batch or native tensor archive on CPU.
 //! Returns observations, policy targets and outcomes in that order.
 std::vector<torch::Tensor> ReadTrainingBatch(std::istream& input);
 
@@ -53,7 +53,7 @@ class NativeTrainer
                             const torch::Tensor& policyTargets,
                             const torch::Tensor& outcomes);
 
-    //! Trains on one CPU batch from ReadTrainingBatch. For RSSP, this overload
+    //! Trains on one CPU batch from ReadTrainingBatch. For RSSP/RSBT, this overload
     //! requires a CPU float32 model because both targets are stored as float32.
     //! For other dtypes or devices, call ReadTrainingBatch, move all tensors
     //! to the model's device, cast the policy targets and outcomes to its
