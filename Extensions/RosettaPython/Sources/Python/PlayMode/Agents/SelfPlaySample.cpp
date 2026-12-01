@@ -2,6 +2,7 @@
 
 #include <Python/PlayMode/Agents/SelfPlaySample.hpp>
 #include <Rosetta/Common/DefaultFloatEnvScope.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
 
 #include <pybind11/stl.h>
@@ -232,6 +233,24 @@ float ReadOutcome(pybind11::handle value)
 
 void AddSelfPlaySample(pybind11::module& m)
 {
+    pybind11::class_<SelfPlayReplay>(m, "SelfPlayReplay")
+        .def(pybind11::init<std::size_t>(), pybind11::arg("capacity"))
+        .def_property_readonly("capacity", &SelfPlayReplay::GetCapacity)
+        .def("__len__", &SelfPlayReplay::GetSize)
+        .def(
+            "append_episode",
+            [](SelfPlayReplay& replay, const pybind11::bytes& bytes) {
+                replay.AppendEpisode(static_cast<std::string>(bytes));
+            },
+            pybind11::arg("data"))
+        .def(
+            "sample_batch",
+            [](const SelfPlayReplay& replay, std::size_t batchSize,
+               std::uint32_t seed) {
+                return pybind11::bytes(replay.SampleBatch(batchSize, seed));
+            },
+            pybind11::arg("batch_size"), pybind11::arg("seed"));
+
     const auto array = pybind11::module_::import("array").attr("array")("f");
     const auto storedIterators = pybind11::make_tuple(
         pybind11::type::of(pybind11::iter(pybind11::list())),
