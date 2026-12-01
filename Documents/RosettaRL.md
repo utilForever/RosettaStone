@@ -89,7 +89,7 @@ Each seat remembers its own draws. Search receives only that actor's remembered 
 
 The result contains one decision/sample per applied action and absolute-seat outcomes in `[PLAYER1, PLAYER2]` order. Completed games label each sample using the seat saved before its action: +1 for a win, −1 for a loss, or 0 for a draw. Reaching `maxDecisions` while the game is still running returns `truncated = true` with `PLAYING` outcomes. Those samples retain pending NaN outcomes and the codec rejects them; do not train on an unfinished episode. A terminal action exactly at the limit still produces a completed episode.
 
-The runner and evaluator API are C++ only, matching the existing search API. Finalized `.rssp` samples use the unchanged codec and can be consumed by both the C++ and Python trainers. Execution is single-threaded. Fixed game/search seeds and a deterministic evaluator reproduce actions and sample bytes within the same engine build, standard library and card data; the ambient RNG is preserved. Replay storage belongs to the following Phase 5 issue.
+The runner and evaluator API are C++ only, matching the existing search API. Finalized `.rssp` samples use the unchanged codec and can be consumed by both the C++ and Python trainers. Execution is single-threaded. Fixed game/search seeds and a deterministic evaluator reproduce actions and sample bytes within the same engine build, standard library and card data; the ambient RNG is preserved.
 
 Run the focused smoke, noise, temperature and boundary tests with `UnitTests --test-case="[SelfPlayEpisode]*,[InformationSetSearch]*"`.
 
@@ -150,6 +150,44 @@ assert serialize_self_play_sample(
 ) == data
 ```
 
+## Bounded self-play replay
+
+`SelfPlayReplay` in `<Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>` is an in-memory, single-threaded FIFO buffer with a positive capacity measured in samples. It accepts complete episodes atomically. When capacity is exceeded, it removes the oldest samples; an episode larger than capacity keeps only its newest samples. It validates every incoming record, including records that will be discarded, before replacing the buffer. An invalid or interrupted append leaves both its contents and size unchanged.
+
+```cpp
+const auto episode = RunSelfPlayEpisode(config, evaluator);
+SelfPlayReplay replay(4096);
+replay.AppendEpisode(episode);
+const auto episodeBytes = SelfPlayReplay::SerializeEpisode(episode); // .rsep
+const auto batchBytes = replay.SampleBatch(32, 1080);                // .rsbt
+std::istringstream input(batchBytes);
+const auto tensors = RosettaStone::RL::ReadTrainingBatch(input);
+```
+
+`SerializeEpisode` requires a nonempty completed result, consistent terminal outcomes and acting-player labels, and legal decision indices. Cutoffs and pending samples are rejected. The returned bytes contain only the finalized training samples, in decision order. Save those bytes in binary mode, or pass them directly to another buffer's `AppendEpisode(bytes)`.
+
+Episode (`RSEP`) and batch (`RSBT`) envelopes have the same layout: four ASCII magic bytes, a little-endian uint32 envelope version (`1`), a little-endian uint32 positive record count, then exactly that many unchanged 26,022-byte `RSSP` records. Each record retains its sample, observation and policy versions and legal mask. Readers reject unknown versions, invalid samples, missing bytes (including a whole missing record), zero counts and trailing bytes. A batch cannot be inserted as an episode. The episode writer checks completion; the envelope is a training-data transport, not a saved game or proof that an arbitrary producer actually played a game.
+
+`SampleBatch(batchSize, seed)` samples uniformly **with replacement**, so a positive batch size may exceed replay size. Empty replay cannot be sampled. A local `std::mt19937` and `std::uniform_int_distribution` reproduce the same ordered batch for the same buffer contents and seed within the same standard-library implementation. Sampling leaves replay and the ambient game RNG unchanged. `DeserializeBatch` validates a batch and returns its samples without LibTorch.
+
+Python's base `pyRosetta` module exposes the same buffer without requiring Torch:
+
+```python
+from pathlib import Path
+from pyRosetta import SelfPlayReplay
+from pyRosettaRL import load_training_batch
+
+replay = SelfPlayReplay(capacity=4096)
+replay.append_episode(Path("episode.rsep").read_bytes())
+assert len(replay) <= replay.capacity
+Path("batch.rsbt").write_bytes(replay.sample_batch(batch_size=32, seed=1080))
+observations, policy, outcomes = load_training_batch("batch.rsbt")
+```
+
+Both trainers read `.rsbt` through the same C++ loader, returning int32 observations, float32 policies and float32 outcomes in sampled order. The legal mask remains in the serialized records and is validated before tensor conversion. Replay itself has no database, background writer or durable checkpoint; retain completed episode files separately if needed.
+
+Run core checks with `UnitTests --test-case="[SelfPlayReplay]*"` and `pytest Tests/PythonTests/test_self_play_replay.py` with the built `pyRosetta` on `PYTHONPATH`. With `BUILD_RL=ON` and `BUILD_RL_PYTHON=ON`, build `pyRosetta`, `pyRosettaRL` and `RosettaRLSelfPlaySmoke`, then run `ctest --test-dir build/rl-python -C Release -R '^RosettaRLSelfPlaySmoke$' --output-on-failure`. The smoke test generates a complete fixed-deck mirror match with deterministic evaluation settings, writes and reloads its episode, inserts it into replay, samples a batch and trains once in each frontend. It checks exact C++/Python batch values, identical seeded samples, schema preservation and rejection of interrupted batch writes.
+
 ## Native C++ training
 
 `NativeTrainer` in `<RosettaRL/NativeTrainer.hpp>` updates the supplied model once per nonempty mini-batch. Pass the three tensors in replay row order.
@@ -171,7 +209,7 @@ const auto result = trainer.TrainBatch(batch, policyTargets, outcomes);
 trainer.SaveCheckpoint("weights.pt");
 ```
 
-The CPU command reads one file per step, in argument order. A self-play sample feeds a batch of one after its legal mask and targets pass validation. For pre-batched tensors, use LibTorch's `torch::save(std::vector<torch::Tensor>{batch, policyTargets, outcomes}, "batch.pt")`.
+The CPU command reads one file per step, in argument order. A self-play sample feeds a batch of one after its legal mask and targets pass validation; a `.rsbt` replay batch supplies all its sampled rows. For pre-batched tensors, use LibTorch's `torch::save(std::vector<torch::Tensor>{batch, policyTargets, outcomes}, "batch.pt")`.
 
 ```bash
 ./build/rl/bin/RosettaRL train weights.pt batch-1.pt batch-2.pt
@@ -210,9 +248,9 @@ cmake -S . -B build/rl-python \
   -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')" \
   -DCMAKE_PREFIX_PATH="$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')"
 cmake --build build/rl-python --config Release \
-  --target RosettaRL RosettaRLTests pyRosettaRL RosettaRLWeightInterop RosettaRLTrainingReference
+  --target RosettaRL RosettaRLTests pyRosetta pyRosettaRL RosettaRLWeightInterop RosettaRLTrainingReference RosettaRLSelfPlaySmoke
 ctest --test-dir build/rl-python -C Release \
-  -R '^RosettaRL(Tests|WeightInterop|PythonTrainer|TrainingParity)$' --output-on-failure
+  -R '^RosettaRL(Tests|WeightInterop|PythonTrainer|TrainingParity|SelfPlaySmoke)$' --output-on-failure
 ```
 
 Add the directory containing the built `pyRosettaRL` module to `PYTHONPATH` (`build/rl-python/lib` for a single-configuration build; append `Release` for a multi-configuration build). On Windows, use explicit paths for the interpreter and its Torch CMake prefix. The optional binding uses PyTorch's C++ module wrapper, so the model is a `torch.nn.Module` backed by the same C++ parameters and forward implementation:
@@ -251,7 +289,7 @@ batches = (load_training_batch(path) for path in paths)
 policy_loss, value_loss, total_loss = train(model, batches, "weights.pt")
 ```
 
-`load_training_batch` accepts the same self-play samples and CPU tensor archives as the native trainer. In-memory batches use the same three tensors in observation, policy target and outcome order. You can prepare batches inside `torch.inference_mode()` and train on them after leaving that context. To train on CUDA, use `model = model.to("cuda")` and move all three batch tensors to the device reported by `next(model.parameters()).device`.
+`load_training_batch` accepts the same self-play samples, replay batches and CPU tensor archives as the native trainer. In-memory batches use the same three tensors in observation, policy target and outcome order. You can prepare batches inside `torch.inference_mode()` and train on them after leaving that context. To train on CUDA, use `model = model.to("cuda")` and move all three batch tensors to the device reported by `next(model.parameters()).device`.
 
 The returned losses describe the final batch before its update. After all batches succeed, the trainer atomically saves the updated weights in the shared format. To resume in Python, call `model.load_weights("weights.pt")` before `train`. The native trainer can resume from the same file.
 
