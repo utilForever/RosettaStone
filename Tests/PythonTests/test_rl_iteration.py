@@ -222,3 +222,42 @@ def test_invalid_configuration_leaves_no_artifacts(tmp_path, changes):
         run_iteration(config)
     assert not (tmp_path / "invalid").exists()
     assert not (tmp_path / "invalid.pending").exists()
+
+
+def test_best_policy_drives_self_play(native_run, tmp_path):
+    _, native, _ = native_run
+    record_size = struct.calcsize("<4sII444i4846s4846ff")
+    reference = Path(native["episodes"][0]).read_bytes()
+    for record_offset in range(12, len(reference), record_size):
+        mask_offset = record_offset + struct.calcsize("<4sII444i")
+        policy_offset = mask_offset + 4846
+        mask = reference[mask_offset:policy_offset]
+        if any(mask[1:]):
+            break
+    else:
+        pytest.fail("The fixed deck must offer a play besides End Turn")
+    play_action = next(index for index, legal in enumerate(mask) if index and legal)
+    decisions = []
+
+    for preferred_action in (0, play_action):
+        model = PolicyValueNetwork()
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.zero_()
+            policy_bias = dict(model.named_parameters())["policy.bias"]
+            policy_bias[0] = 10  # End turns when the preferred play is unavailable.
+            policy_bias[preferred_action] = 20
+        best = tmp_path / f"best-{preferred_action}.pt"
+        model.save_weights(best)
+        name = f"policy-{preferred_action}"
+        run_iteration(write_config(tmp_path, name, best_model=str(best),
+                                   training_steps=1))
+
+        manifest = read_manifest(tmp_path, name)
+        episode = Path(manifest["episodes"][0]).read_bytes()
+        target = struct.unpack_from("<4846f", episode, policy_offset)
+        # Two simulations produce one action visit, determined by the model prior.
+        assert target[preferred_action] == 1.0
+        decisions.append(episode[record_offset:policy_offset])
+
+    assert decisions[0] == decisions[1]  # Same observation and legal actions.
