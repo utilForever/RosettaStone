@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Chris Ohk
 
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -92,6 +93,43 @@ def main():
         assert result.returncode > 0
         assert sentinel.read_text(encoding="utf-8") == "previous interrupted run"
         assert not (root / "occupied").exists()
+
+        # Resolve the link before '..' for model, replay and new output paths.
+        (root / "first" / "child").mkdir()
+        try:
+            (root / "link").symlink_to(root / "first" / "child",
+                                     target_is_directory=True)
+        except OSError as error:
+            if os.name != "nt" or error.winerror not in (5, 50, 1314):
+                raise
+            print("Skipping symlink paths: Windows symlink creation is unavailable")
+            return
+
+        decoy = root / "initial.pt"
+        decoy.write_bytes(b"wrong checkpoint from lexical path normalization")
+        linked_config = {
+            **config,
+            "output_dir": "link/../new parent/linked",
+            "best_model": "link/../initial.pt",
+            "replay_episodes": ["link/../episode-0.rsep"],
+            "episodes": 1,
+            "training_steps": 1,
+        }
+        config_path.write_text(json.dumps(linked_config), encoding="utf-8")
+        result = subprocess.run([cli, "iterate", config_path], cwd=root,
+                                capture_output=True, text=True, encoding="utf-8")
+        assert result.returncode == 0, result.stdout + result.stderr
+        linked_output = root / "first" / "new parent" / "linked"
+        assert Path(result.stdout.strip()) == linked_output / "manifest.json"
+        linked = json.loads((linked_output / "manifest.json").read_text(encoding="utf-8"))
+        assert linked["config"]["best_model"] == manifest["initial_model"]
+        assert linked["episodes"][0] == manifest["episodes"][0]
+        assert Path(linked["episodes"][1]).read_bytes() == Path(replay[0]).read_bytes()
+        assert Path(linked["candidate"]).is_file()
+        assert not (root / "new parent").exists()
+        assert not linked_output.with_name("linked.pending").exists()
+        assert all(path.read_bytes() == data for path, data in original.items())
+        assert decoy.read_bytes() == b"wrong checkpoint from lexical path normalization"
 
 
 if __name__ == "__main__":
