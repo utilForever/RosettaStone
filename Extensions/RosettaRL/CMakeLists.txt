@@ -74,6 +74,8 @@ print(";".join(definitions))
 
     file(GENERATE OUTPUT "$<TARGET_FILE_DIR:pyRosettaRL>/rosetta_rl_trainer.py"
         INPUT "${CMAKE_CURRENT_SOURCE_DIR}/Python/rosetta_rl_trainer.py")
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:pyRosettaRL>/rosetta_rl_iteration.py"
+        INPUT "${CMAKE_CURRENT_SOURCE_DIR}/Python/rosetta_rl_iteration.py")
 
     # Native helper for Python weight tests
     add_executable(RosettaRLWeightInterop Tests/WeightArtifactInterop.cpp)
@@ -126,6 +128,14 @@ add_test(NAME RosettaRLIterationCLI
 )
 
 if (BUILD_RL_PYTHON)
+    add_test(NAME RosettaRLIteration
+        COMMAND ${CMAKE_COMMAND} -E env
+            "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
+            "ROSETTA_RL_CLI=$<TARGET_FILE:RosettaRL>"
+            "${Python_EXECUTABLE}" -m pytest -q
+            "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_iteration.py"
+    )
+
     # C++/Python weight round-trip
     add_test(NAME RosettaRLWeightInterop
         COMMAND ${CMAKE_COMMAND} -E env
