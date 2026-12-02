@@ -1,12 +1,14 @@
 // Copyright (c) 2026 Chris Ohk
 
 #include <RosettaRL/NativeTrainer.hpp>
+#include <RosettaRL/TrainingIteration.hpp>
 
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string>
 
 using namespace RosettaStone::RL;
 
@@ -20,8 +22,17 @@ int main(int argc, char** argv)
     {
         if (argc > 1)
         {
+            if (argc == 3 && std::filesystem::path(argv[1]) == "iterate")
+            {
+                const auto path =
+                    RunTrainingIteration(argv[2], "cpp").generic_u8string();
+                std::cout << std::string(path.begin(), path.end()) << '\n';
+                return EXIT_SUCCESS;
+            }
+
             TORCH_CHECK(argc >= 4 && std::filesystem::path(argv[1]) == "train",
-                        "Usage: RosettaRL train WEIGHTS BATCH [BATCH ...]");
+                        "Usage: RosettaRL train WEIGHTS BATCH [BATCH ...]\n"
+                        "       RosettaRL iterate CONFIG.json");
 
             std::filesystem::path weights(argv[2]);
             PolicyValueNetwork model;

@@ -1,0 +1,136 @@
+# Copyright (c) 2026 Chris Ohk
+
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def main():
+    cli = sys.argv[1]
+    with TemporaryDirectory() as directory:
+        root = Path(directory).resolve() / "iteration 한글 artifacts"
+        root.mkdir()
+        config_path = root / "run.json"
+        config = {
+            "output_dir": "first",
+            "episodes": 2,
+            "replay_capacity": 64,
+            "batch_size": 4,
+            "training_steps": 2,
+            "simulations": 2,
+            "max_depth": 1,
+            "max_decisions": 512,
+            "root_noise_fraction": 0,
+            "temperature": 0,
+            "game_seed": 1081,
+            "search_seed": 42,
+            "replay_seed": 1081,
+            "training_seed": 1081,
+        }
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        result = subprocess.run([cli, "iterate", config_path], cwd=root, check=True,
+                                capture_output=True, text=True, encoding="utf-8")
+
+        manifest_path = root / "first" / "manifest.json"
+        assert Path(result.stdout.strip()) == manifest_path
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        assert manifest["format_version"] == 1
+        assert manifest["status"] == "candidate_ready"
+        assert manifest["episode_seeds"] == [
+            {"game_seed": 1081, "search_seed": 42},
+            {"game_seed": 1082, "search_seed": 43},
+        ]
+        assert manifest["batch_seeds"] == [1081, 1082]
+        assert len(manifest["episodes"]) == 2
+        assert len(manifest["batches"]) == 2
+        artifacts = [Path(manifest[key]) for key in ("initial_model", "candidate")]
+        artifacts += [Path(path) for path in manifest["episodes"] + manifest["batches"]]
+        assert all(path.is_file() for path in artifacts)
+        assert not (root / "first.pending").exists()
+        count = sum(struct.unpack_from("<4sII", Path(path).read_bytes())[2]
+                    for path in manifest["episodes"])
+        assert manifest["replay_size"] == min(count, config["replay_capacity"])
+        for path in map(Path, manifest["batches"]):
+            assert struct.unpack_from("<4sII", path.read_bytes()) == (b"RSBT", 1, 4)
+
+        # Every failure must preserve the published replay and current best.
+        original = {path: path.read_bytes() for path in artifacts + [manifest_path]}
+        replay = manifest["episodes"]
+        best = manifest["candidate"]
+        failed_configs = [
+            config,  # Reusing an existing output directory is never a resume.
+            {**config, "output_dir": "zero", "episodes": 0},
+            {**config, "output_dir": "typo", "episode": 1},
+            {**config, "output_dir": "truncated", "max_decisions": 1,
+             "best_model": best, "replay_episodes": replay},
+        ]
+        for failed in failed_configs:
+            config_path.write_text(json.dumps(failed), encoding="utf-8")
+            result = subprocess.run(
+                [cli, "iterate", config_path], cwd=root,
+                capture_output=True, text=True, errors="replace",
+            )
+            assert result.returncode > 0, result.stdout + result.stderr
+            assert result.stderr, "A failed iteration must report its error"
+            if failed["output_dir"] != "first":
+                assert not (root / failed["output_dir"]).exists()
+            assert not (root / (failed["output_dir"] + ".pending")).exists()
+            assert all(path.read_bytes() == data for path, data in original.items())
+
+        # An interrupted run's staging directory belongs to its original owner.
+        pending = root / "occupied.pending"
+        pending.mkdir()
+        sentinel = pending / "keep.txt"
+        sentinel.write_text("previous interrupted run", encoding="utf-8")
+        config_path.write_text(json.dumps({**config, "output_dir": "occupied"}),
+                               encoding="utf-8")
+        result = subprocess.run([cli, "iterate", config_path], cwd=root,
+                                capture_output=True)
+        assert result.returncode > 0
+        assert sentinel.read_text(encoding="utf-8") == "previous interrupted run"
+        assert not (root / "occupied").exists()
+
+        # Resolve the link before '..' for model, replay and new output paths.
+        (root / "first" / "child").mkdir()
+        try:
+            (root / "link").symlink_to(root / "first" / "child",
+                                     target_is_directory=True)
+        except OSError as error:
+            if os.name != "nt" or error.winerror not in (5, 50, 1314):
+                raise
+            print("Skipping symlink paths: Windows symlink creation is unavailable")
+            return
+
+        decoy = root / "initial.pt"
+        decoy.write_bytes(b"wrong checkpoint from lexical path normalization")
+        linked_config = {
+            **config,
+            "output_dir": "link/../new parent/linked",
+            "best_model": "link/../initial.pt",
+            "replay_episodes": ["link/../episode-0.rsep"],
+            "episodes": 1,
+            "training_steps": 1,
+        }
+        config_path.write_text(json.dumps(linked_config), encoding="utf-8")
+        result = subprocess.run([cli, "iterate", config_path], cwd=root,
+                                capture_output=True, text=True, encoding="utf-8")
+        assert result.returncode == 0, result.stdout + result.stderr
+        linked_output = root / "first" / "new parent" / "linked"
+        assert Path(result.stdout.strip()) == linked_output / "manifest.json"
+        linked = json.loads((linked_output / "manifest.json").read_text(encoding="utf-8"))
+        assert linked["config"]["best_model"] == manifest["initial_model"]
+        assert linked["episodes"][0] == manifest["episodes"][0]
+        assert Path(linked["episodes"][1]).read_bytes() == Path(replay[0]).read_bytes()
+        assert Path(linked["candidate"]).is_file()
+        assert not (root / "new parent").exists()
+        assert not linked_output.with_name("linked.pending").exists()
+        assert all(path.read_bytes() == data for path, data in original.items())
+        assert decoy.read_bytes() == b"wrong checkpoint from lexical path normalization"
+
+
+if __name__ == "__main__":
+    main()

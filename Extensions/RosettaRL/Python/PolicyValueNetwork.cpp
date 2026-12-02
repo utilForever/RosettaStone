@@ -2,9 +2,11 @@
 
 #include <torch/python.h>
 
+#include <pybind11/functional.h>
 #include <pybind11/stl/filesystem.h>
 
 #include <RosettaRL/NativeTrainer.hpp>
+#include <RosettaRL/TrainingIteration.hpp>
 
 #include <fstream>
 
@@ -88,4 +90,8 @@ PYBIND11_MODULE(pyRosettaRL, module)
             return ReadTrainingBatch(input);
         },
         py::arg("filename"));
+
+    module.def("run_training_iteration", &RunTrainingIteration,
+               py::arg("config_path"), py::arg("trainer_name"),
+               py::arg("trainer_callback") = py::none());
 }

@@ -293,6 +293,107 @@ policy_loss, value_loss, total_loss = train(model, batches, "weights.pt")
 
 The returned losses describe the final batch before its update. After all batches succeed, the trainer atomically saves the updated weights in the shared format. To resume in Python, call `model.load_weights("weights.pt")` before `train`. The native trainer can resume from the same file.
 
+## One AlphaZero training iteration
+
+Both frontends consume the same JSON configuration and use the same C++ self-play,
+replay and artifact validation code. The iteration runs on CPU float32 with one
+Torch intra-op thread. It generates the requested number of complete fixed-deck
+episodes, appends them to bounded replay, samples one batch per training step,
+and trains a candidate. Self-play uses the initial model's values and a softmax
+over **legal** policy logits. The candidate is never promoted automatically;
+arena evaluation and best-model promotion are separate steps.
+
+Save this small example as `iteration.json`:
+
+```json
+{
+  "output_dir": "runs/iteration-001",
+  "episodes": 1,
+  "replay_capacity": 4096,
+  "batch_size": 16,
+  "training_steps": 2,
+  "game_seed": 1081,
+  "search_seed": 42,
+  "replay_seed": 1081,
+  "training_seed": 1081,
+  "simulations": 2,
+  "max_depth": 1,
+  "max_decisions": 512,
+  "root_noise_fraction": 0,
+  "temperature": 0
+}
+```
+
+Run either frontend with a fresh `output_dir` for each run:
+
+```bash
+./build/rl-python/bin/RosettaRL iterate iteration.json
+PYTHONPATH=build/rl-python/lib python -m rosetta_rl_iteration iteration.json
+```
+
+Python also exposes `rosetta_rl_iteration.run_iteration(config_path)`. Each command
+returns the published `manifest.json` path. The native command only needs
+`BUILD_RL=ON`; the Python frontend additionally needs `BUILD_RL_PYTHON=ON`.
+
+Paths are relative to the configuration file's directory. Existing path components,
+including symbolic links, are resolved before normalizing `..`; the manifest stores
+the resolved absolute paths. `output_dir` is required and must not exist. All
+remaining fields are optional:
+
+| Field                                     | Default       | Meaning                                                                                                                                                         |
+| ----------------------------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `best_model`                              | `null`        | Existing shared weights for self-play and training; omission or `null` bootstraps a model with `training_seed`. A supplied missing or invalid file is an error. |
+| `replay_episodes`                         | `[]`          | Ordered paths to previously completed `.rsep` files. Rebuilds bounded FIFO replay before adding this run's episodes.                                            |
+| `episodes`                                | `1`           | Number of new complete games; any cutoff fails the iteration.                                                                                                   |
+| `replay_capacity`                         | `4096`        | Maximum number of retained samples.                                                                                                                             |
+| `batch_size`                              | `32`          | Samples per batch, drawn with replacement.                                                                                                                      |
+| `training_steps`                          | `1`           | Number of sampled batches and SGD updates.                                                                                                                      |
+| `game_seed`, `search_seed`                | `1081`, `42`  | First episode's game and search seeds; each increments by the episode index.                                                                                    |
+| `replay_seed`                             | `1081`        | First batch's sampling seed; increments by the batch index.                                                                                                     |
+| `training_seed`                           | `1081`        | Torch seed for model initialization and training.                                                                                                               |
+| `simulations`, `max_depth`                | `32`, `8`     | PUCT limits per decision; at least two simulations and positive depth.                                                                                          |
+| `max_decisions`                           | `512`         | Episode safety cutoff.                                                                                                                                          |
+| `exploration`                             | `1.0`         | Nonnegative PUCT exploration factor.                                                                                                                            |
+| `root_noise_alpha`, `root_noise_fraction` | `0.3`, `0.25` | Root Dirichlet noise parameters.                                                                                                                                |
+| `temperature`, `temperature_turns`        | `1.0`, `30`   | Self-play action sampling schedule.                                                                                                                             |
+
+Counts must be positive integers, except `temperature_turns`, which may be zero.
+Seeds are unsigned 32-bit integers; the full episode/batch seed sequence must fit.
+Unknown fields and invalid types are rejected. Both seats use the fixed Mage deck,
+with player 1 starting. The smoke settings above favor a short reproducibility
+check; the defaults use deeper search and exploration.
+
+The manifest records the resolved configuration, frontend, episode and batch
+seeds, replay sample count, and artifact locations. `initial.pt` snapshots the
+model that generated self-play and initialized training. `.rsep` episodes and
+`.rsbt` batches preserve the common replay format. `candidate.pt` is reloaded by
+the shared weights validator before publishing `status: "candidate_ready"`.
+Consumers must use a published manifest and revalidate the candidate when loading
+it; the presence of a weights file alone does not mean an iteration succeeded.
+
+All new files are staged in `output_dir.pending`, then published together by
+renaming that sibling directory. Exceptions remove the owned staging directory.
+A process crash may leave `.pending` behind; inspect or remove it before retrying
+with that output path. Existing output or staging paths are rejected. The current
+best weights, previous episode files and previous manifests are only read, so a
+failed step cannot overwrite them. Keep input artifacts immutable for reproducible
+reruns. To carry replay forward, pass a successful manifest's `episodes` array as
+the next configuration's `replay_episodes`; supply the separately evaluated best
+model as `best_model`.
+
+Within the same engine build, card data, standard library and Torch environment,
+fixed inputs/configuration/seeds reproduce episode and sampled batch bytes exactly.
+Compare candidate parameters and outputs with `rtol=1e-5, atol=1e-6`; serialized
+Torch archive bytes are not a reproducibility guarantee. Cross-platform or
+cross-version equality is not promised. The runner sets the process-wide Torch
+seed and intra-op thread count, temporarily selects float32 initialization while
+preserving the caller's default dtype, and is intended for single-threaded execution.
+
+Build `RosettaRL` and, for Python, `pyRosettaRL`, then run
+`ctest --test-dir build/rl-python -C Release -R '^RosettaRLIteration(CLI)?$' --output-on-failure`.
+The tests cover both trainer frontends, shared replay and candidate parity,
+repeated seeded runs, and preservation of previous artifacts after failures.
+
 ## C++ and Python training parity
 
 `RosettaRLTrainingParity` runs `RosettaRLTrainingReference` in a separate native process and compares it with `rosetta_rl_trainer.train`, using the same C++ model and loss implementation. Both construct a CPU float32 model with seed `1074` and use one intra-op thread. The native helper serializes the existing two-row `ReplayTrainingBatch`: consecutive acting-player observations from a fixed Mage replay, an End Turn target followed by a 25% End Turn / 75% Coin target, and outcomes `[+1,-1]`.
