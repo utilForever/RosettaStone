@@ -81,8 +81,11 @@ print(";".join(definitions))
     add_executable(RosettaRLTrainingReference Tests/TrainingReference.cpp)
     target_link_libraries(RosettaRLTrainingReference PRIVATE RosettaRLModel)
 
+    add_executable(RosettaRLSelfPlaySmoke Tests/SelfPlaySmoke.cpp)
+    target_link_libraries(RosettaRLSelfPlaySmoke PRIVATE RosettaRLModel)
+
     list(APPEND rl_runtime_targets pyRosettaRL RosettaRLWeightInterop
-        RosettaRLTrainingReference)
+        RosettaRLTrainingReference RosettaRLSelfPlaySmoke)
 endif()
 
 # Project options
@@ -142,5 +145,13 @@ if (BUILD_RL_PYTHON)
             "ROSETTA_RL_TRAINING_REFERENCE=$<TARGET_FILE:RosettaRLTrainingReference>"
             "${Python_EXECUTABLE}" -m pytest -q
             "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_training_parity.py"
+    )
+
+    add_test(NAME RosettaRLSelfPlaySmoke
+        COMMAND ${CMAKE_COMMAND} -E env
+            "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
+            "ROSETTA_RL_SELF_PLAY_SMOKE=$<TARGET_FILE:RosettaRLSelfPlaySmoke>"
+            "${Python_EXECUTABLE}" -m pytest -q
+            "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_self_play_smoke.py"
     )
 endif()

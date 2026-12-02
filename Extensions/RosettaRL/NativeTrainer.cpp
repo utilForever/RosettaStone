@@ -2,14 +2,16 @@
 
 #include <RosettaRL/NativeTrainer.hpp>
 
-#include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 
 #include <torch/serialize.h>
 
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <utility>
@@ -179,25 +181,59 @@ TrainingStep NativeTrainer::TrainBatch(const torch::Tensor& observations,
 
 std::vector<torch::Tensor> ReadTrainingBatch(std::istream& input)
 {
+    using PlayMode::SelfPlayReplay;
     using PlayMode::SelfPlaySample;
 
     if (input.peek() == SelfPlaySample::MAGIC.front())
     {
-        std::string bytes(SelfPlaySample::BYTE_SIZE, '\0');
+        std::string bytes(SelfPlaySample::MAGIC.size(), '\0');
         input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
 
-        TORCH_CHECK(
-            input && input.rdbuf()->sgetc() == std::char_traits<char>::eof(),
-            "Expected one complete self-play sample");
+        std::vector<SelfPlaySample> samples;
 
-        const auto sample = SelfPlaySample::Deserialize(bytes);
+        if (bytes == SelfPlaySample::MAGIC)
+        {
+            const auto prefixSize = bytes.size();
 
-        return { torch::tensor(at::ArrayRef(sample.observation), torch::kInt32)
-                     .unsqueeze(0),
-                 torch::tensor(at::ArrayRef(sample.policyTarget),
-                               torch::kFloat32)
-                     .unsqueeze(0),
-                 torch::tensor({ sample.outcome }, torch::kFloat32) };
+            bytes.resize(SelfPlaySample::BYTE_SIZE);
+            input.read(bytes.data() + prefixSize,
+                       static_cast<std::streamsize>(bytes.size() - prefixSize));
+
+            TORCH_CHECK(input && input.rdbuf()->sgetc() ==
+                                     std::char_traits<char>::eof(),
+                        "Expected one complete self-play sample");
+            samples.push_back(SelfPlaySample::Deserialize(bytes));
+        }
+        else
+        {
+            bytes.append(std::istreambuf_iterator<char>(input), {});
+            TORCH_CHECK(input, "Cannot read self-play batch");
+
+            samples = SelfPlayReplay::DeserializeBatch(bytes);
+        }
+
+        const auto count = static_cast<std::int64_t>(samples.size());
+        auto observations = torch::empty(
+            { count, PlayMode::ObservationSchema::FLAT_SIZE }, torch::kInt32);
+        auto policy = torch::empty(
+            { count, PlayMode::PolicySchema::NUM_ACTIONS }, torch::kFloat32);
+        auto outcomes = torch::empty({ count }, torch::kFloat32);
+
+        for (std::size_t i = 0; i < samples.size(); ++i)
+        {
+            const auto& sample = samples[i];
+
+            std::copy(sample.observation.begin(), sample.observation.end(),
+                      observations.data_ptr<std::int32_t>() +
+                          i * sample.observation.size());
+            std::copy(
+                sample.policyTarget.begin(), sample.policyTarget.end(),
+                policy.data_ptr<float>() + i * sample.policyTarget.size());
+
+            outcomes.data_ptr<float>()[i] = sample.outcome;
+        }
+
+        return { observations, policy, outcomes };
     }
 
     std::vector<torch::Tensor> batch;

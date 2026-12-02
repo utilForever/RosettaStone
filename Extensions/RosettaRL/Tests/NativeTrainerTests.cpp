@@ -11,6 +11,8 @@
 #include <RosettaRL/NativeTrainer.hpp>
 
 #include <Rosetta/PlayMode/Actions/PolicyActions.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
 
 #include <array>
@@ -190,6 +192,75 @@ DOCTEST_TEST_CASE("[NativeTrainer] - ReadsSelfPlayWithEofExceptions")
 
     DOCTEST_CHECK_THROWS_AS(ReadTrainingBatch(truncated),
                             std::ios_base::failure);
+}
+
+DOCTEST_TEST_CASE(
+    "[NativeTrainer] - ReadsReplayBatchAndRejectsIncompleteRecords")
+{
+    SelfPlaySample sample;
+    sample.observation.front() = ObservationSchema::VERSION;
+    sample.legalMask[PolicySchema::END_TURN] = 1;
+    sample.policyTarget[PolicySchema::END_TURN] = 1;
+    sample.outcome = 0;
+
+    SelfPlayEpisodeResult episode{ { PlayState::TIED, PlayState::TIED } };
+    episode.decisions.push_back(
+        { PlayerType::PLAYER1, PolicySchema::END_TURN, sample });
+
+    SelfPlayReplay replay(1);
+    replay.AppendEpisode(episode);
+
+    const auto bytes = replay.SampleBatch(2, 1080);
+
+    std::istringstream input(bytes);
+    input.exceptions(std::ios::eofbit | std::ios::failbit | std::ios::badbit);
+
+    const auto batch = ReadTrainingBatch(input);
+
+    DOCTEST_CHECK_EQ(batch.at(0).size(0), 2);
+    DOCTEST_CHECK(torch::equal(batch[0][0], batch[0][1]));
+    DOCTEST_CHECK(torch::equal(batch[1][0], batch[1][1]));
+    DOCTEST_CHECK_EQ(batch.at(2).sum().item<float>(), 0);
+
+    auto invalid = bytes;
+
+    DOCTEST_SUBCASE("Partial header")
+    {
+        invalid.resize(8);
+    }
+    DOCTEST_SUBCASE("Partial record")
+    {
+        invalid.pop_back();
+    }
+    DOCTEST_SUBCASE("Missing whole record")
+    {
+        invalid.resize(invalid.size() - SelfPlaySample::BYTE_SIZE);
+    }
+    DOCTEST_SUBCASE("Trailing bytes")
+    {
+        invalid += 'x';
+    }
+    DOCTEST_SUBCASE("Unknown batch version")
+    {
+        invalid[4] = 2;
+    }
+    DOCTEST_SUBCASE("Unknown sample version")
+    {
+        invalid[12 + 4] = 2;
+    }
+    DOCTEST_SUBCASE("Invalid last sample")
+    {
+        invalid[12 + SelfPlaySample::BYTE_SIZE] = 'X';
+    }
+    DOCTEST_SUBCASE("Episode is not a batch")
+    {
+        invalid = SelfPlayReplay::SerializeEpisode(episode);
+    }
+
+    std::istringstream rejected(invalid);
+    rejected.exceptions(input.exceptions());
+
+    DOCTEST_CHECK_THROWS_AS(ReadTrainingBatch(rejected), std::invalid_argument);
 }
 
 DOCTEST_TEST_CASE("[NativeTrainer] - CheckpointFollowsRelativeSymlink")
