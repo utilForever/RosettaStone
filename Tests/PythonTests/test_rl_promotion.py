@@ -200,6 +200,27 @@ def test_promotes_manifest_produced_by_native_iteration(promotion):
     assert (root / "best.pt").read_bytes() == expected
 
 
+@pytest.mark.parametrize("change", [
+    {"output_dir": "best.pt"},
+    {"output_dir": "best.pt/nested"},
+    {"output_dir": "best.pt.promotion-lock/nested"},
+    {"best_model": "decision/best.pt"},
+    {"best_model": "decision.pending/best.pt"},
+])
+def test_bootstrap_rejects_overlapping_publication_paths(promotion, change):
+    root, path, config, _ = promotion
+    (root / "best.pt").unlink()
+    config.update(change)
+    write_json(path, config)
+    original = {item: item.read_bytes() for item in root.iterdir()}
+    with pytest.raises(RuntimeError):
+        run_model_promotion(path)
+    assert not (root / config["best_model"]).exists()
+    assert not (root / config["output_dir"]).exists()
+    assert set(root.iterdir()) == set(original)
+    assert all(item.read_bytes() == data for item, data in original.items())
+
+
 @pytest.mark.parametrize("name", ["candidate.pt", "best.pt"])
 def test_incompatible_weights_never_publish(promotion, name):
     root, path, _, _ = promotion
@@ -222,4 +243,153 @@ def test_incompatible_manifest_schema_never_publishes(promotion, field):
     write_json(root / "manifest.json", manifest)
     with pytest.raises(RuntimeError):
         run_model_promotion(path)
+    assert_no_publication(root, original)
+
+
+@pytest.mark.parametrize("change", [
+    {"format_version": 2}, {"format_version": True}, {"trainer": "unknown"},
+    {"status": "incomplete"}, {"config": []},
+    {"losses": {"step": 0, "policy": 0.1, "value": 0.2, "total": 0.4}},
+    {"losses": {"step": 2, "policy": 0.1, "value": 0.2, "total": 0.4}},
+    {"losses": {"step": 1, "policy": None, "value": 0.2, "total": 0.4}},
+])
+def test_invalid_training_metadata_never_publishes(promotion, change):
+    root, path, _, manifest = promotion
+    original = (root / "best.pt").read_bytes()
+    write_json(root / "manifest.json", {**manifest, **change})
+    with pytest.raises((ValueError, RuntimeError)):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
+
+@pytest.mark.parametrize("change", [
+    {"threshold": 0.5}, {"threshold": 1.01}, {"threshold": True},
+    {"threshold": "0.55"}, {"unknown": 1},
+    {"arena": {"seeds": []}},
+    {"arena": {"seeds": [{"game_seed": 1082, "search_seed": 42}],
+               "simulations": 2, "max_depth": 1, "max_decisions": 1}},
+])
+def test_invalid_or_incomplete_evaluation_never_publishes(promotion, change):
+    root, path, config, _ = promotion
+    original = (root / "best.pt").read_bytes()
+    write_json(path, {**config, **change})
+    with pytest.raises((ValueError, RuntimeError)):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
+
+@pytest.mark.parametrize("pending", ["decision.pending", "best.pt.promotion-lock"])
+def test_interrupted_staging_is_not_reused_or_removed(promotion, pending):
+    root, path, _, _ = promotion
+    original = (root / "best.pt").read_bytes()
+    staging = root / pending
+    staging.mkdir()
+    partial = staging / "best.pt"
+    partial.write_bytes(b"interrupted partial write")
+    with pytest.raises(RuntimeError):
+        run_model_promotion(path)
+    assert partial.read_bytes() == b"interrupted partial write"
+    assert (root / "best.pt").read_bytes() == original
+    assert not (root / "decision").exists()
+
+
+@pytest.mark.parametrize("output", [
+    "BEST.PT", "BEST.PT/nested", "BEST.PT.PROMOTION-LOCK/nested",
+])
+def test_bootstrap_rejects_case_aliases_of_best_and_lock(promotion, output):
+    root, path, config, _ = promotion
+    if not (root / "BEST.PT").exists():
+        pytest.skip("requires a case-insensitive filesystem")
+    (root / "best.pt").unlink()
+    write_json(path, {**config, "output_dir": output})
+    with pytest.raises(RuntimeError):
+        run_model_promotion(path)
+    assert not (root / "best.pt").exists()
+    assert not (root / "best.pt.promotion-lock").exists()
+    assert not (root / output).exists()
+    assert not (root / (output + ".pending")).exists()
+
+
+def test_final_copy_failure_preserves_best_and_accepted_decision(promotion):
+    root, path, _, _ = promotion
+    original = (root / "best.pt").read_bytes()
+    candidate = (root / "candidate.pt").read_bytes()
+    lock = root / "best.pt.promotion-lock"
+    with subprocess.Popen([os.environ["ROSETTA_RL_CLI"], "promote", path],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding="utf-8", errors="replace") as child:
+        try:
+            deadline = time.monotonic() + 30
+            while child.poll() is None and time.monotonic() < deadline:
+                try:
+                    # Obstruct only the final copy, after promotion owns its lock.
+                    (lock / "best.pt").mkdir()
+                    break
+                except FileNotFoundError:
+                    time.sleep(0.001)
+            else:
+                pytest.fail("Promotion exited or timed out before failure injection")
+            stdout, stderr = child.communicate(timeout=60)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.communicate(timeout=10)
+
+    assert child.returncode != 0
+    assert stderr
+    assert not stdout.strip()
+    output = root / "decision"
+    report = json.loads((output / "decision.json").read_text(encoding="utf-8"))
+    assert report["decision"] == "accepted"
+    assert report["arena"]["score"] == 1.0
+    assert (output / "candidate.pt").read_bytes() == candidate
+    assert (output / "incumbent.pt").read_bytes() == original
+    assert (output / "arena.json").is_file()
+    assert (root / "best.pt").read_bytes() == original
+    assert not (root / "decision.pending").exists()
+    assert not lock.exists()
+
+
+def test_killed_evaluation_preserves_best_and_blocks_unsafe_retry(promotion):
+    root, path, config, _ = promotion
+    original = (root / "best.pt").read_bytes()
+    config["arena"]["seeds"] *= 10000
+    write_json(path, config)
+    with subprocess.Popen([os.environ["ROSETTA_RL_CLI"], "promote", path],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        try:
+            marker = root / "decision.pending" / "arena.json"
+            deadline = time.monotonic() + 30
+            while not marker.exists() and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert child.poll() is None, child.communicate()
+            assert marker.exists(), "Promotion did not reach the staged evaluation"
+        finally:
+            child.kill()
+            child.communicate(timeout=10)
+    assert (root / "best.pt").read_bytes() == original
+    assert not (root / "decision").exists()
+    assert (root / "best.pt.promotion-lock").is_dir()
+    assert (root / "decision.pending").is_dir()
+    with pytest.raises(RuntimeError):
+        run_model_promotion(path)
+    assert (root / "best.pt").read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires a POSIX file size limit")
+def test_short_write_preserves_best(promotion):
+    import resource
+    import signal
+
+    root, path, _, _ = promotion
+    original = (root / "best.pt").read_bytes()
+
+    def limit_writes():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (32768, 32768))
+
+    result = subprocess.run([os.environ["ROSETTA_RL_CLI"], "promote", path],
+                            preexec_fn=limit_writes, capture_output=True)
+    assert result.returncode != 0
+    assert result.stderr
     assert_no_publication(root, original)
