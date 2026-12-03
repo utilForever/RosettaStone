@@ -23,8 +23,8 @@ static_assert(PlayMode::ObservationSchema::VERSION == 1 &&
 
 const std::pair<const char*, c10::IValue> WEIGHT_METADATA[] = {
     { "format", "RosettaStone.PolicyValueNetwork" },
-    { "artifact_version", 1 },
-    { "model_version", 1 },
+    { "artifact_version", PolicyValueNetworkImpl::ARTIFACT_VERSION },
+    { "model_version", PolicyValueNetworkImpl::MODEL_VERSION },
     { "observation_version", PlayMode::ObservationSchema::VERSION },
     { "policy_version", PlayMode::PolicySchema::VERSION }
 };

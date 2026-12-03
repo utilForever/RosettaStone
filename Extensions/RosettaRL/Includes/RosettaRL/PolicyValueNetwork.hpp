@@ -25,6 +25,8 @@ torch::Tensor EncodeObservationBatch(
 class PolicyValueNetworkImpl : public torch::nn::Module
 {
  public:
+    static constexpr std::int64_t ARTIFACT_VERSION = 1;
+    static constexpr std::int64_t MODEL_VERSION = 1;
     static constexpr std::int64_t INPUT_SIZE =
         PlayMode::ObservationSchema::FLAT_SIZE;
 
