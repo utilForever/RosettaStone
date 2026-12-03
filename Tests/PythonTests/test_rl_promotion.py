@@ -103,10 +103,10 @@ def test_accepts_candidate(promotion, frontend):
     for key in ("cards_sha256", "collectible_cards_sha256"):
         assert len(runtime[key]) == 64
         assert set(runtime[key]) <= set("0123456789abcdef")
-    assert report["candidate"] == {"id": str(output / "candidate.pt"),
-                                    "source": str(root / "candidate.pt")}
-    assert report["incumbent"] == {"id": str(output / "incumbent.pt"),
-                                    "source": str(root / "best.pt")}
+    assert report["candidate"] == {"id": (output / "candidate.pt").as_posix(),
+                                    "source": (root / "candidate.pt").as_posix()}
+    assert report["incumbent"] == {"id": (output / "incumbent.pt").as_posix(),
+                                    "source": (root / "best.pt").as_posix()}
     assert report["arena"]["score"] == 1.0
     assert report["arena"]["config"]["seeds"] == config["arena"]["seeds"]
     assert (output / "incumbent.pt").read_bytes() == original
