@@ -60,6 +60,13 @@ struct SelfPlayEpisodeResult
 //! under ReplayGame's same-build limits. Does not consume the ambient RNG.
 SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
                                          BatchedEvaluator& evaluator);
+
+//! Uses the real acting seat's evaluator for its entire search, including
+//! simulated opponent turns. Both seats share the same limits and information
+//! rules. Passing the same evaluator for both seats is ordinary self-play.
+SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
+                                         BatchedEvaluator& player1Evaluator,
+                                         BatchedEvaluator& player2Evaluator);
 }  // namespace RosettaStone::PlayMode
 
 #endif  // ROSETTASTONE_PLAYMODE_SELF_PLAY_EPISODE_HPP

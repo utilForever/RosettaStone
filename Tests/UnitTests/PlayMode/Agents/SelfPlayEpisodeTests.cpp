@@ -257,8 +257,9 @@ TEST_CASE("[SelfPlayEpisode] - OpponentPrivateDrawsStayUnknownToSearch")
         config.searchLimits = { 16, 1 };
         config.maxDecisions = 2;
 
-        EndTurnRecordingEvaluator evaluator;
-        const auto episode = RunSelfPlayEpisode(config, evaluator);
+        EndTurnRecordingEvaluator player1;
+        EndTurnRecordingEvaluator player2;
+        const auto episode = RunSelfPlayEpisode(config, player1, player2);
 
         REQUIRE(episode.truncated);
         REQUIRE_EQ(episode.decisions.size(), 2);
@@ -272,8 +273,9 @@ TEST_CASE("[SelfPlayEpisode] - OpponentPrivateDrawsStayUnknownToSearch")
         // saw these four cards on turn one, but that actor has not seen them.
         // Exclude the new fifth draw: it can vary even if the first four leak.
         std::array<std::set<int>, 4> openingDraws;
+        const auto& second = starter == PlayerType::PLAYER1 ? player2 : player1;
 
-        for (const auto& observation : evaluator.observations)
+        for (const auto& observation : second.observations)
         {
             if (observation.turn[ObservationSchema::TURN_NUMBER] == 3)
             {

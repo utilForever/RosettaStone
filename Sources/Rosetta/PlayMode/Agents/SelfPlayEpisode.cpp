@@ -54,6 +54,13 @@ GameConfig FixedDeckMirrorConfig(PlayerType startPlayer)
 SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
                                          BatchedEvaluator& evaluator)
 {
+    return RunSelfPlayEpisode(config, evaluator, evaluator);
+}
+
+SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
+                                         BatchedEvaluator& player1Evaluator,
+                                         BatchedEvaluator& player2Evaluator)
+{
     if (config.searchLimits.maxSimulations < 2 ||
         config.searchLimits.maxDepth == 0 || config.maxDecisions == 0 ||
         !std::isfinite(config.exploration) || config.exploration < 0.0 ||
@@ -118,6 +125,7 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
         }
 
         const PolicyActions policy(game.GetGame());
+        auto& evaluator = seat == 0 ? player1Evaluator : player2Evaluator;
         const auto search = SearchInformationSet(
             information, evaluator, config.searchLimits,
             static_cast<unsigned int>(searchSeeds()), config.exploration,
