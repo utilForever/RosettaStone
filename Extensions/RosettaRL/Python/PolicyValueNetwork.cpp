@@ -5,6 +5,7 @@
 #include <pybind11/functional.h>
 #include <pybind11/stl/filesystem.h>
 
+#include <RosettaRL/ArenaEvaluation.hpp>
 #include <RosettaRL/NativeTrainer.hpp>
 #include <RosettaRL/TrainingIteration.hpp>
 
@@ -94,4 +95,7 @@ PYBIND11_MODULE(pyRosettaRL, module)
     module.def("run_training_iteration", &RunTrainingIteration,
                py::arg("config_path"), py::arg("trainer_name"),
                py::arg("trainer_callback") = py::none());
+
+    module.def("run_arena_evaluation", &RunArenaEvaluation,
+               py::arg("config_path"));
 }

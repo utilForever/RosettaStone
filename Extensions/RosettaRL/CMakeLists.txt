@@ -18,7 +18,8 @@ separate_arguments(torch_compile_options NATIVE_COMMAND "${TORCH_CXX_FLAGS}")
 
 # RosettaRL model library
 add_library(RosettaRLModel STATIC
-    PolicyValueNetwork.cpp NativeTrainer.cpp TrainingIteration.cpp)
+    PolicyValueNetwork.cpp NativeTrainer.cpp TrainingIteration.cpp
+    ModelEvaluator.cpp ArenaEvaluation.cpp)
 
 target_include_directories(RosettaRLModel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Includes")
 target_compile_options(RosettaRLModel PUBLIC ${torch_compile_options})
@@ -127,7 +128,20 @@ add_test(NAME RosettaRLIterationCLI
         $<TARGET_FILE:RosettaRL>
 )
 
+add_test(NAME RosettaRLArenaCLI
+    COMMAND Python::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/Tests/test_arena_cli.py"
+        $<TARGET_FILE:RosettaRL>
+)
+
 if (BUILD_RL_PYTHON)
+    add_test(NAME RosettaRLArena
+        COMMAND ${CMAKE_COMMAND} -E env
+            "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
+            "ROSETTA_RL_CLI=$<TARGET_FILE:RosettaRL>"
+            "${Python_EXECUTABLE}" -m pytest -q
+            "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_arena.py"
+    )
+
     add_test(NAME RosettaRLIteration
         COMMAND ${CMAKE_COMMAND} -E env
             "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"

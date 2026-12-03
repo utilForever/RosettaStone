@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Chris Ohk
 
+#include <RosettaRL/ArenaEvaluation.hpp>
 #include <RosettaRL/NativeTrainer.hpp>
 #include <RosettaRL/TrainingIteration.hpp>
 
@@ -22,6 +23,12 @@ int main(int argc, char** argv)
     {
         if (argc > 1)
         {
+            if (argc == 3 && std::filesystem::path(argv[1]) == "arena")
+            {
+                std::cout << RunArenaEvaluation(argv[2]);
+                return EXIT_SUCCESS;
+            }
+
             if (argc == 3 && std::filesystem::path(argv[1]) == "iterate")
             {
                 const auto path =
@@ -32,7 +39,8 @@ int main(int argc, char** argv)
 
             TORCH_CHECK(argc >= 4 && std::filesystem::path(argv[1]) == "train",
                         "Usage: RosettaRL train WEIGHTS BATCH [BATCH ...]\n"
-                        "       RosettaRL iterate CONFIG.json");
+                        "       RosettaRL iterate CONFIG.json\n"
+                        "       RosettaRL arena CONFIG.json");
 
             std::filesystem::path weights(argv[2]);
             PolicyValueNetwork model;

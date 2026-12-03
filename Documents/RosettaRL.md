@@ -394,6 +394,95 @@ Build `RosettaRL` and, for Python, `pyRosettaRL`, then run
 The tests cover both trainer frontends, shared replay and candidate parity,
 repeated seeded runs, and preservation of previous artifacts after failures.
 
+## Paired-seat arena evaluation
+
+Evaluate candidate weights against an incumbent with `RosettaRL arena CONFIG.json`
+or Python's `pyRosettaRL.run_arena_evaluation(config_path)`. Both entry points call
+the same C++ arena and return the same JSON report. A `null` model selects the
+uniform-policy, zero-value MCTS baseline through the same search path.
+
+```json
+{
+  "candidate": "iteration/candidate.pt",
+  "incumbent": null,
+  "seeds": [
+    { "game_seed": 1082, "search_seed": 42 },
+    { "game_seed": 1083, "search_seed": 43 }
+  ],
+  "simulations": 32,
+  "max_depth": 8,
+  "max_decisions": 512,
+  "exploration": 1.0,
+  "start_player": 1
+}
+```
+
+```bash
+build/rl/bin/RosettaRL arena arena.json > arena-result.json
+```
+
+```python
+import json
+from pyRosettaRL import run_arena_evaluation
+
+result = json.loads(run_arena_evaluation("arena.json"))
+print(result["wins"], result["draws"], result["losses"], result["score"])
+```
+
+Each seed entry runs two games in order: candidate in player 1, then candidate in
+player 2. Both games reuse that entry's exact game and search seeds, keep the same
+starting player, and shuffle the same fixed Mage mirror fixture. Only the agents'
+seats swap. Search uses one shared simulation budget, depth and exploration
+factor. Each real actor uses its own evaluator throughout its search, including
+simulated opponent turns. Both agents see the same player-relative observation
+and information-set rules; neither receives the opponent's actual hidden cards.
+Root Dirichlet noise and temperature sampling are always disabled.
+
+The report records the complete effective configuration with resolved model
+paths, fixture identifier, seed and candidate seat for every game, decision
+counts, and candidate-relative wins/draws/losses. `score` is
+`(wins + 0.5 * draws) / games`, in `[0, 1]`. A safety cutoff fails the whole run;
+unfinished games are never scored as draws or omitted from the denominator.
+The API returns a report only after all games complete and never modifies model
+weights or promotes a candidate.
+
+`candidate` and `incumbent` default to `null`. Relative model paths resolve from
+the config file's directory and must name valid shared float32 weights. `seeds`
+must be a nonempty array of objects containing exactly `game_seed` and
+`search_seed`, each an unsigned 32-bit integer. The remaining defaults are shown
+above. `start_player` accepts only 1 or 2; simulations must be at least 2, depth
+and decision limits positive, and exploration finite and nonnegative. Unknown
+fields and invalid types are rejected. For a quick deterministic smoke run, use
+two simulations, depth one and both models `null`.
+
+The Torch-free C++ API is `<Rosetta/PlayMode/Agents/Arena.hpp>`:
+
+```cpp
+using namespace RosettaStone::PlayMode;
+ArenaConfig config;
+config.seeds = {{1082, 42}, {1083, 43}};
+UniformEvaluator candidate;
+UniformEvaluator incumbent;
+const auto result = RunArena(config, candidate, incumbent);
+const double score = result.GetScore();
+```
+
+Use `RosettaStone::RL::ModelEvaluator` with loaded CPU float32 models for the
+same C++ path. Model inference runs in evaluation mode without gradients.
+CPU autocast is disabled during inference, preserving float32 evaluation even
+inside a Python autocast context; the caller's setting is restored on return or
+error.
+The file-based frontend sets Torch intra-op threads to one. Fixed immutable
+weights, configuration and seeds reproduce reports within the same engine build,
+card data, standard library and Torch environment; cross-platform or
+cross-version equality is not promised. Keep the referenced weights alongside
+the report because paths alone do not preserve their contents.
+
+Run `UnitTests --test-case="[Arena]*,[SelfPlayEpisode]*"` for the core checks.
+Build `RosettaRL` and, for Python, `pyRosettaRL`, then run
+`ctest --test-dir build/rl-python -C Release -R '^RosettaRLArena(CLI)?$' --output-on-failure`
+for frontend parity, baseline/model evaluation and invalid-config checks.
+
 ## C++ and Python training parity
 
 `RosettaRLTrainingParity` runs `RosettaRLTrainingReference` in a separate native process and compares it with `rosetta_rl_trainer.train`, using the same C++ model and loss implementation. Both construct a CPU float32 model with seed `1074` and use one intra-op thread. The native helper serializes the existing two-row `ReplayTrainingBatch`: consecutive acting-player observations from a fixed Mage replay, an End Turn target followed by a 25% End Turn / 75% Coin target, and outcomes `[+1,-1]`.
