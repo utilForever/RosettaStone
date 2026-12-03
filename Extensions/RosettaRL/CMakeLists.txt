@@ -18,7 +18,8 @@ separate_arguments(torch_compile_options NATIVE_COMMAND "${TORCH_CXX_FLAGS}")
 
 # RosettaRL model library
 add_library(RosettaRLModel STATIC
-    PolicyValueNetwork.cpp NativeTrainer.cpp TrainingIteration.cpp)
+    PolicyValueNetwork.cpp NativeTrainer.cpp TrainingIteration.cpp
+    ModelEvaluator.cpp)
 
 target_include_directories(RosettaRLModel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Includes")
 target_compile_options(RosettaRLModel PUBLIC ${torch_compile_options})
