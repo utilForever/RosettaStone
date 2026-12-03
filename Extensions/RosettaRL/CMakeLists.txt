@@ -19,7 +19,42 @@ separate_arguments(torch_compile_options NATIVE_COMMAND "${TORCH_CXX_FLAGS}")
 # RosettaRL model library
 add_library(RosettaRLModel STATIC
     PolicyValueNetwork.cpp NativeTrainer.cpp TrainingIteration.cpp
-    ModelEvaluator.cpp ArenaEvaluation.cpp)
+    ModelEvaluator.cpp ArenaEvaluation.cpp ModelPromotion.cpp)
+
+# Identify the environment needed to repeat an archived arena decision.
+get_target_property(rl_engine_sources RosettaStone SOURCES)
+file(GLOB_RECURSE rl_build_inputs
+    "${PROJECT_SOURCE_DIR}/Includes/Rosetta/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Python/*.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${rl_engine_sources} ${rl_build_inputs} ${RESOURCES_JSONS}
+    "${PROJECT_SOURCE_DIR}/.git/HEAD" "${PROJECT_SOURCE_DIR}/.git/index")
+execute_process(COMMAND git rev-parse HEAD
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE rl_revision OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET)
+execute_process(COMMAND git diff --quiet HEAD
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    RESULT_VARIABLE rl_dirty ERROR_QUIET)
+if (NOT rl_revision)
+    set(rl_revision "unknown")
+endif()
+if (rl_dirty STREQUAL "0")
+    set(rl_dirty 0)
+else()
+    set(rl_dirty 1)
+endif()
+file(SHA256 "${RESOURCES_DIR}/cards.json" rl_cards_sha256)
+file(SHA256 "${RESOURCES_DIR}/cards.collectible.json" rl_collectible_sha256)
+set_property(SOURCE ModelPromotion.cpp PROPERTY COMPILE_DEFINITIONS
+    ROSETTA_RL_REVISION="${rl_revision}"
+    ROSETTA_RL_DIRTY=${rl_dirty}
+    ROSETTA_RL_CARDS_SHA256="${rl_cards_sha256}"
+    ROSETTA_RL_COLLECTIBLE_SHA256="${rl_collectible_sha256}"
+    ROSETTA_RL_COMPILER="${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}"
+    ROSETTA_RL_PLATFORM="${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
 
 target_include_directories(RosettaRLModel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Includes")
 target_compile_options(RosettaRLModel PUBLIC ${torch_compile_options})
@@ -134,6 +169,14 @@ add_test(NAME RosettaRLArenaCLI
 )
 
 if (BUILD_RL_PYTHON)
+    add_test(NAME RosettaRLPromotion
+        COMMAND ${CMAKE_COMMAND} -E env
+            "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
+            "ROSETTA_RL_CLI=$<TARGET_FILE:RosettaRL>"
+            "${Python_EXECUTABLE}" -m pytest -q
+            "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_promotion.py"
+    )
+
     add_test(NAME RosettaRLArena
         COMMAND ${CMAKE_COMMAND} -E env
             "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
