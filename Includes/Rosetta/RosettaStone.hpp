@@ -75,6 +75,7 @@
 #include <Rosetta/PlayMode/Actions/PlayerAction.hpp>
 #include <Rosetta/PlayMode/Actions/PolicyActions.hpp>
 #include <Rosetta/PlayMode/Actions/Summon.hpp>
+#include <Rosetta/PlayMode/Agents/Arena.hpp>
 #include <Rosetta/PlayMode/Agents/BatchedEvaluator.hpp>
 #include <Rosetta/PlayMode/Agents/IAgent.hpp>
 #include <Rosetta/PlayMode/Agents/InformationSetSearch.hpp>
