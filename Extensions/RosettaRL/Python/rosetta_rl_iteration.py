@@ -19,7 +19,7 @@ def run_iteration(config_path):
     def train_candidate(initial_weights, batches, candidate):
         model = PolicyValueNetwork().cpu().float()
         model.load_weights(initial_weights)
-        train(model, (load_training_batch(path) for path in batches), candidate)
+        return train(model, (load_training_batch(path) for path in batches), candidate)
 
     return run_training_iteration(config_path, "python", train_candidate)
 
