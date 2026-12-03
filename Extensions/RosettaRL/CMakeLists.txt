@@ -134,6 +134,14 @@ add_test(NAME RosettaRLArenaCLI
 )
 
 if (BUILD_RL_PYTHON)
+    add_test(NAME RosettaRLArena
+        COMMAND ${CMAKE_COMMAND} -E env
+            "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
+            "ROSETTA_RL_CLI=$<TARGET_FILE:RosettaRL>"
+            "${Python_EXECUTABLE}" -m pytest -q
+            "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_arena.py"
+    )
+
     add_test(NAME RosettaRLIteration
         COMMAND ${CMAKE_COMMAND} -E env
             "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
