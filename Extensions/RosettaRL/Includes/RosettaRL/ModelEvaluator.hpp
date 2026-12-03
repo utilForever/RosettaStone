@@ -10,6 +10,7 @@ namespace RosettaStone::RL
 {
 //! CPU float32 inference shared by self-play and arena search.
 //! The model must already be on CPU with float32 parameters.
+//! CPU autocast is disabled for evaluation and the caller's state is restored.
 class ModelEvaluator final : public PlayMode::BatchedEvaluator
 {
  public:

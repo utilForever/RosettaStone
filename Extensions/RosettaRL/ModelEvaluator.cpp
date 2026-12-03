@@ -3,6 +3,7 @@
 #include <RosettaRL/ModelEvaluator.hpp>
 
 #include <c10/core/InferenceMode.h>
+#include <c10/core/impl/LocalDispatchKeySet.h>
 
 #include <limits>
 #include <utility>
@@ -21,6 +22,8 @@ std::vector<EvaluationResult> ModelEvaluator::EvaluateBatch(
     std::span<const EvaluationInput> inputs)
 {
     const c10::InferenceMode inference;
+    const c10::impl::ExcludeDispatchKeyGuard noAutocast(
+        c10::DispatchKey::AutocastCPU);
 
     std::vector<Observation> observations;
     observations.reserve(inputs.size());

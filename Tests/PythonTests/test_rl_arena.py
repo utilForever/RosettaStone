@@ -78,6 +78,46 @@ def test_loaded_incumbent_policy_changes_arena_games(tmp_path):
     assert report["score"] == 0
 
 
+def test_arena_preserves_cpu_autocast_on_success_and_failure(tmp_path):
+    model = PolicyValueNetwork()
+    with torch.no_grad():
+        for parameter in model.parameters():
+            parameter.zero_()
+        policy = dict(model.named_parameters())["policy.bias"]
+        policy[0] = 1
+        # BF16 rounds this hero-power preference into an End Turn tie.
+        policy[1 + 10 * 17 * 7 * 4 + 8 * 8 + 9] = 1.001
+    weights = tmp_path / "candidate.pt"
+    model.save_weights(weights)
+    path = write_config(tmp_path, candidate=weights.name)
+
+    previous_enabled = torch.is_autocast_enabled("cpu")
+    previous_dtype = torch.get_autocast_dtype("cpu")
+    with torch.autocast("cpu", enabled=False):
+        expected = run_arena_evaluation(path)
+        assert not torch.is_autocast_enabled("cpu")
+    assert json.loads(expected)["score"] == 1
+
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        assert run_arena_evaluation(path) == expected
+        assert torch.is_autocast_enabled("cpu")
+        assert torch.get_autocast_dtype("cpu") == torch.bfloat16
+
+        # Finite weights that overflow during inference exercise guard unwinding.
+        with torch.no_grad():
+            parameters = dict(model.named_parameters())
+            parameters["shared.bias"].fill_(torch.finfo(torch.float32).max)
+            parameters["policy.weight"].fill_(2)
+        model.save_weights(weights)
+        with pytest.raises(RuntimeError, match="Model produced non-finite logits"):
+            run_arena_evaluation(path)
+        assert torch.is_autocast_enabled("cpu")
+        assert torch.get_autocast_dtype("cpu") == torch.bfloat16
+
+    assert torch.is_autocast_enabled("cpu") == previous_enabled
+    assert torch.get_autocast_dtype("cpu") == previous_dtype
+
+
 @pytest.mark.parametrize("changes", [
     {"seeds": []}, {"start_player": True}, {"max_decisions": 1},
     {"root_noise_fraction": 0.25}, {"incumbent": "missing.pt"},
