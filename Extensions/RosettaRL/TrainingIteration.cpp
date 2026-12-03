@@ -214,24 +214,27 @@ void WriteBytes(const fs::path& path, std::string_view bytes)
     output.close();
 }
 
-void TrainNative(const fs::path& initialWeights,
-                 const std::vector<fs::path>& batches,
-                 const fs::path& candidate)
+std::array<double, 3> TrainNative(const fs::path& initialWeights,
+                                const std::vector<fs::path>& batches,
+                                const fs::path& candidate)
 {
     PolicyValueNetwork model;
     model->to(torch::kCPU, torch::kFloat32);
     model->LoadWeights(initialWeights);
 
     NativeTrainer trainer(model);
+    TrainingStep last{};
 
     for (const auto& batch : batches)
     {
         std::ifstream input(batch, std::ios::binary);
         TORCH_CHECK(input.is_open(), "Cannot open training batch: ", batch);
-        trainer.TrainBatch(input);
+        last = trainer.TrainBatch(input);
     }
 
     trainer.SaveCheckpoint(candidate);
+
+    return { last.policyLoss, last.valueLoss, last.totalLoss };
 }
 }  // namespace
 
@@ -289,6 +292,14 @@ std::filesystem::path RunTrainingIteration(
                           { "candidate", PathText(output / "candidate.pt") },
                           { "episode_seeds", Json::array() },
                           { "batch_seeds", Json::array() } };
+        manifest["schema_versions"] = {
+            { "artifact", PolicyValueNetworkImpl::ARTIFACT_VERSION },
+            { "model", PolicyValueNetworkImpl::MODEL_VERSION },
+            { "observation", ObservationSchema::VERSION },
+            { "policy", PolicySchema::VERSION },
+            { "sample", SelfPlaySample::VERSION },
+            { "replay", SelfPlayReplay::VERSION }
+        };
 
         initial->SaveWeights(staging / "initial.pt");
 
@@ -355,15 +366,21 @@ std::filesystem::path RunTrainingIteration(
 
         torch::manual_seed(config["training_seed"].get<std::uint32_t>());
 
-        if (trainer)
+        const auto losses =
+            trainer ? trainer(staging / "initial.pt", batches,
+                              staging / "candidate.pt")
+                    : TrainNative(staging / "initial.pt", batches,
+                                  staging / "candidate.pt");
+
+        for (const auto loss : losses)
         {
-            trainer(staging / "initial.pt", batches, staging / "candidate.pt");
+            TORCH_CHECK(std::isfinite(loss), "Non-finite iteration loss");
         }
-        else
-        {
-            TrainNative(staging / "initial.pt", batches,
-                        staging / "candidate.pt");
-        }
+
+        manifest["losses"] = { { "step", steps },
+                               { "policy", losses[0] },
+                               { "value", losses[1] },
+                               { "total", losses[2] } };
 
         PolicyValueNetwork candidate;
         candidate->to(torch::kCPU, torch::kFloat32);

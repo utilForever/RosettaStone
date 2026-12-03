@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Chris Ohk
 
 import json
+import math
 import os
 import struct
 import subprocess
@@ -40,6 +41,14 @@ def main():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert manifest["format_version"] == 1
         assert manifest["status"] == "candidate_ready"
+        assert manifest["trainer"] == "cpp"
+        assert manifest["schema_versions"] == {
+            "artifact": 1, "model": 1, "observation": 1,
+            "policy": 1, "sample": 1, "replay": 1,
+        }
+        assert manifest["losses"]["step"] == config["training_steps"]
+        assert all(math.isfinite(manifest["losses"][key])
+                   for key in ("policy", "value", "total"))
         assert manifest["episode_seeds"] == [
             {"game_seed": 1081, "search_seed": 42},
             {"game_seed": 1082, "search_seed": 43},

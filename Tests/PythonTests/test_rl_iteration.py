@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Chris Ohk
 
 import json
+import math
 import os
 import struct
 import subprocess
@@ -45,6 +46,13 @@ def read_manifest(root, name):
     manifest = json.loads(path.read_text(encoding="utf-8"))
     assert manifest["format_version"] == 1
     assert manifest["status"] == "candidate_ready"
+    assert manifest["schema_versions"] == {
+        "artifact": 1, "model": 1, "observation": 1,
+        "policy": 1, "sample": 1, "replay": 1,
+    }
+    assert manifest["losses"]["step"] == manifest["config"]["training_steps"]
+    assert all(math.isfinite(manifest["losses"][key])
+               for key in ("policy", "value", "total"))
     assert not (root / f"{name}.pending").exists()
     for key in ("initial_model", "candidate"):
         assert Path(manifest[key]).is_file()
@@ -105,6 +113,7 @@ def test_python_iteration_matches_native_and_repeats(native_run):
                for name, parameter in expected.named_parameters())
 
     for actual in (python, repeated):
+        assert actual["losses"] == pytest.approx(native["losses"], rel=1e-5, abs=1e-6)
         for name, parameter in load_model(actual["initial_model"]).named_parameters():
             torch.testing.assert_close(parameter, initial[name], rtol=0, atol=0)
         for key in ("episodes", "batches"):
@@ -166,11 +175,30 @@ def test_failed_trainer_never_publishes_candidate(native_run, failure):
             Path(candidate).write_bytes(Path(initial).read_bytes()[:32])
         elif failure == "incompatible":
             torch.save({"weights": torch.zeros(1)}, candidate)
+        return (1.0, 1.0, 2.0)
 
     with pytest.raises(RuntimeError):
         run_training_iteration(config, "python", trainer)
     assert not (root / name).exists()
     assert not (root / f"{name}.pending").exists()
+    assert_preserved(snapshot)
+
+
+@pytest.mark.parametrize("losses", [None, (1.0, float("nan"), 2.0),
+                                  (1.0, 1.0, float("inf"))])
+def test_invalid_trainer_losses_never_publish_candidate(native_run, tmp_path, losses):
+    _, previous, snapshot = native_run
+    config = write_config(tmp_path, "invalid-losses",
+                          best_model=previous["initial_model"])
+
+    def trainer(initial, batches, candidate):
+        Path(candidate).write_bytes(Path(initial).read_bytes())
+        return losses
+
+    with pytest.raises(RuntimeError):
+        run_training_iteration(config, "python", trainer)
+    assert not (tmp_path / "invalid-losses").exists()
+    assert not (tmp_path / "invalid-losses.pending").exists()
     assert_preserved(snapshot)
 
 
