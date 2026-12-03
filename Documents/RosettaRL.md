@@ -364,8 +364,16 @@ with player 1 starting. The smoke settings above favor a short reproducibility
 check; the defaults use deeper search and exploration.
 
 The manifest records the resolved configuration, frontend, episode and batch
-seeds, replay sample count, and artifact locations. `initial.pt` snapshots the
-model that generated self-play and initialized training. `.rsep` episodes and
+seeds, replay sample count, and artifact locations. `schema_versions` records
+the artifact, model, observation, policy, sample and replay versions. `losses`
+contains the final batch's pre-update `policy`, `value` and regularized `total`
+losses, with `step` equal to the number of training updates. All losses must be
+finite. A custom `run_training_iteration` callback must write the candidate and
+return those three losses in policy/value/total order (`std::array<double, 3>`
+in C++, or a three-element sequence in Python).
+
+`initial.pt` snapshots the model that generated self-play and initialized
+training. `.rsep` episodes and
 `.rsbt` batches preserve the common replay format. `candidate.pt` is reloaded by
 the shared weights validator before publishing `status: "candidate_ready"`.
 Consumers must use a published manifest and revalidate the candidate when loading
@@ -482,6 +490,92 @@ Run `UnitTests --test-case="[Arena]*,[SelfPlayEpisode]*"` for the core checks.
 Build `RosettaRL` and, for Python, `pyRosettaRL`, then run
 `ctest --test-dir build/rl-python -C Release -R '^RosettaRLArena(CLI)?$' --output-on-failure`
 for frontend parity, baseline/model evaluation and invalid-config checks.
+
+## Safe model promotion
+
+`RosettaRL promote CONFIG.json` and
+`pyRosettaRL.run_model_promotion(config_path)` run the same arena on archived
+candidate/incumbent weights, save the decision, and replace the current best
+only when `score >= threshold`. The default threshold is `0.55`; supplied
+thresholds must be finite numbers in `(0.5, 1]`. The score includes draws as
+half a win and uses all paired-seat games.
+
+```json
+{
+  "candidate_manifest": "runs/iteration-001/manifest.json",
+  "best_model": "models/best.pt",
+  "output_dir": "runs/promotion-001",
+  "threshold": 0.55,
+  "arena": {
+    "seeds": [
+      { "game_seed": 1082, "search_seed": 42 },
+      { "game_seed": 1083, "search_seed": 43 }
+    ],
+    "simulations": 32,
+    "max_depth": 8
+  }
+}
+```
+
+```bash
+build/rl/bin/RosettaRL promote promotion.json
+```
+
+```python
+import json
+from pyRosettaRL import run_model_promotion
+
+decision = json.loads(run_model_promotion("promotion.json"))
+print(decision["decision"], decision["arena"]["score"])
+```
+
+All fields except `threshold` are required. Paths resolve relative to the
+promotion config; `output_dir` and its `.pending` sibling must be unused.
+`candidate_manifest` must be a published `candidate_ready` iteration manifest
+with supported schema versions, trainer and finite losses. Both weight
+artifacts pass the shared model/version validator before evaluation. A missing
+`best_model` uses the uniform-policy baseline; an existing invalid file fails
+the run. `arena` accepts the evaluation settings above except `candidate` and
+`incumbent`, which promotion supplies from its snapshots.
+
+Each decision directory retains `candidate.pt`, `incumbent.pt` when one exists,
+`arena.json` with the fully resolved evaluation settings, and `decision.json`.
+Candidate and incumbent IDs identify these archived snapshots; the initial
+baseline ID is `uniform_policy_v1`. The decision also records the original
+paths, threshold, complete training manifest, schema versions, and arena
+result, including each game's seeds, seats and outcome. Keep these snapshots
+immutable. To repeat the arena decision, run `RosettaRL arena` on the archived
+`arena.json` using the same engine build, card data and Torch environment.
+
+The `runtime` record includes the engine revision and dirty flag, compiler,
+platform, Torch version, card-file SHA-256 hashes and CPU float32 execution mode.
+Build identity and card hashes are captured at CMake configuration time;
+reconfigure and rebuild after source or card-data changes. Preserve the source
+tree, including local changes for a dirty build, alongside the matching runtime
+environment when retaining a reproducible experiment.
+
+The runner holds `best_model.promotion-lock` to serialize promotions targeting
+the same best path. It publishes the decision directory before staging accepted
+weights at `best_model.promotion-lock/best.pt` and atomically renaming that file
+over `best_model` on the same filesystem. Consumers using C++ `LoadWeights` or
+Python `load_weights` therefore see a complete old or new shared artifact.
+Rejected candidates and failed evaluation leave the incumbent unchanged.
+`accepted` records a passing evaluation; an interruption after archiving the
+decision can still leave the previous best in place. A successful command/API
+return means the accepted replacement completed.
+
+Exceptions clean up owned staging files and the lock. A process interruption
+may leave `.pending` or `.promotion-lock` behind and blocks reuse of those paths.
+After confirming the original process has stopped, inspect the archived decision
+and best weights before removing abandoned staging/lock directories. Retry with
+a fresh decision directory if one was already published. Atomic replacement
+protects readers from incomplete files; it does not provide an `fsync` guarantee
+against power loss. Other writers must not update the best path during promotion.
+
+Build `RosettaRL` and `pyRosettaRL`, then run
+`ctest --test-dir build/rl-python -C Release -R '^RosettaRLPromotion$' --output-on-failure`
+for accepted/rejected decisions, incompatible versions, C++/Python loading and
+interrupted-write checks.
 
 ## C++ and Python training parity
 
