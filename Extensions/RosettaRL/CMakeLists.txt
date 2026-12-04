@@ -168,7 +168,24 @@ add_test(NAME RosettaRLArenaCLI
         $<TARGET_FILE:RosettaRL>
 )
 
+add_test(NAME RosettaRLMVPCpp
+    COMMAND Python::Interpreter "${PROJECT_SOURCE_DIR}/Scripts/validate_rl_mvp.py"
+        $<TARGET_FILE:RosettaRL>
+)
+
+add_test(NAME RosettaRLMVPValidation
+    COMMAND Python::Interpreter
+        "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_mvp_validation.py"
+)
+
 if (BUILD_RL_PYTHON)
+    add_test(NAME RosettaRLMVPPython
+        COMMAND ${CMAKE_COMMAND} -E env
+            "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
+            "${Python_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/Scripts/validate_rl_mvp.py"
+            $<TARGET_FILE:RosettaRL> --trainer python
+    )
+
     add_test(NAME RosettaRLPromotion
         COMMAND ${CMAKE_COMMAND} -E env
             "PYTHONPATH=$<TARGET_FILE_DIR:pyRosettaRL>"
