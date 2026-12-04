@@ -90,6 +90,9 @@ python -m pytest Tests/PythonTests/
 
 RosettaRL trains a shared LibTorch policy-value model from C++ or Python (`BUILD_RL=OFF` by default). For build instructions and training examples, see the [RosettaRL guide](Documents/RosettaRL.md).
 
+Run both complete training smoke loops and the paired-seat baseline evaluation
+with the [AlphaZero MVP validation workflow](Documents/RosettaRLMVP.md).
+
 ## Architecture at a Glance
 
 | Area                | Paths                                                               | Purpose                                               |

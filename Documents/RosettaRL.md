@@ -2,6 +2,10 @@
 
 RosettaRL trains a policy-value model on PlayMode observations using Monte Carlo tree search (MCTS) visit distributions and final game outcomes. Run the commands below from the repository root after setting up the [Quick Start prerequisites](../README.md#prerequisites).
 
+For the complete self-play → replay → training → arena → promotion workflow,
+both trainer smoke loops and the fixed 200-game acceptance check, start with
+[Validate the AlphaZero MVP](RosettaRLMVP.md).
+
 ## Build with LibTorch
 
 `BUILD_RL` and `BUILD_RL_PYTHON` default to `OFF`. The core simulator and `pyRosetta` do not require LibTorch. To build the shared policy-value model and its tests, provide an existing [LibTorch installation](https://docs.pytorch.org/cppdocs/installing.html).
