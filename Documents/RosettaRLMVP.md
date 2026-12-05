@@ -16,7 +16,7 @@ python -m pip install -r requirements.txt
 python -m pip install numpy==2.4.4
 ```
 
-Install Torch for your platform. On macOS:
+Install Torch for your platform. On macOS, this recipe requires Apple Silicon (arm64) and macOS 14 or newer; PyTorch 2.15.0 does not provide Intel macOS wheels:
 
 ```bash
 python -m pip install torch==2.15.0
@@ -81,13 +81,16 @@ simulations and depth one. These smoke seeds are separate from the acceptance su
 
 A smoke run verifies the pipeline, not playing strength: acceptance or rejection is valid if it agrees with the 0.55 threshold. Rejection leaves `best.pt` absent on this fresh run. The 200-game check below separately enforces playing strength. Failures exit nonzero; output directories are never silently reused or deleted. Run without `-O` or `-OO` and unset `PYTHONOPTIMIZE`: the validator rejects Python optimization before creating artifacts or launching training, since optimization would disable its assertion checks.
 
-The generated configs can also be run directly in a fresh directory:
+To run the generated configs directly, copy both input configs from the C++ smoke run above into a new directory. Artifact paths in these configs are relative to the config directory, so the copied configs use fresh output paths:
 
 ```bash
-build/rl-python/bin/RosettaRL iterate iteration.json
-# Or, with the bound module on PYTHONPATH:
-python -m rosetta_rl_iteration iteration.json
-build/rl-python/bin/RosettaRL promote promotion.json
+mkdir build/mvp-direct
+cp build/mvp-smoke-cpp/iteration.json build/mvp-smoke-cpp/promotion.json build/mvp-direct/
+
+build/rl-python/bin/RosettaRL iterate build/mvp-direct/iteration.json
+# To use Python instead, replace the iterate command above with:
+# python -m rosetta_rl_iteration build/mvp-direct/iteration.json
+build/rl-python/bin/RosettaRL promote build/mvp-direct/promotion.json
 ```
 
 ## Fixed 200-game baseline evaluation
