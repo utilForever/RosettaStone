@@ -1,0 +1,128 @@
+name: Status labels
+
+on:
+  issues:
+    types: [opened, reopened, assigned, unassigned, closed]
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - converted_to_draft
+      - ready_for_review
+      - review_requested
+      - auto_merge_enabled
+      - enqueued
+      - closed
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update S-* status label
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          IS_PR: ${{ github.event_name == 'pull_request_target' }}
+          EVENT_ACTION: ${{ github.event.action }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          HAS_ASSIGNEES: ${{ github.event.issue.assignees[0] != null }}
+          CLOSE_REASON: ${{ github.event.issue.state_reason }}
+        run: |
+          set -euo pipefail
+
+          new_status=""
+          clear_statuses="false"
+
+          if [[ "$IS_PR" == "true" ]]; then
+            case "$EVENT_ACTION" in
+              opened)
+                if [[ "$PR_DRAFT" == "true" ]]; then
+                  new_status="S-in-progress"
+                else
+                  new_status="S-waiting-for-review"
+                fi
+                ;;
+              converted_to_draft)
+                new_status="S-in-progress"
+                ;;
+              reopened|synchronize|ready_for_review|review_requested)
+                new_status="S-waiting-for-review"
+                ;;
+              auto_merge_enabled|enqueued)
+                new_status="S-waiting-for-merge"
+                ;;
+              closed)
+                clear_statuses="true"
+                ;;
+              *)
+                echo "No status transition for pull request action: $EVENT_ACTION"
+                exit 0
+                ;;
+            esac
+          else
+            case "$EVENT_ACTION" in
+              opened|reopened)
+                new_status="S-needs-investigation"
+                ;;
+              assigned)
+                new_status="S-in-progress"
+                ;;
+              unassigned)
+                if [[ "$HAS_ASSIGNEES" == "true" ]]; then
+                  echo "An assignee remains; leaving the status unchanged."
+                  exit 0
+                fi
+                new_status="S-ready"
+                ;;
+              closed)
+                if [[ "$CLOSE_REASON" == "not_planned" ]]; then
+                  new_status="S-not-planned"
+                elif [[ "$CLOSE_REASON" == "completed" ]]; then
+                  clear_statuses="true"
+                else
+                  echo "No status transition for close reason: $CLOSE_REASON"
+                  exit 0
+                fi
+                ;;
+              *)
+                echo "No status transition for issue action: $EVENT_ACTION"
+                exit 0
+                ;;
+            esac
+          fi
+
+          mapfile -t current_statuses < <(
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${TARGET_NUMBER}/labels" \
+              --jq '.[].name | select(startswith("S-"))'
+          )
+
+          if (( ${#current_statuses[@]} > 0 )); then
+            if [[ "$IS_PR" == "true" ]]; then
+              edit_command=(gh pr edit "$TARGET_NUMBER" --repo "$GITHUB_REPOSITORY")
+            else
+              edit_command=(gh issue edit "$TARGET_NUMBER" --repo "$GITHUB_REPOSITORY")
+            fi
+
+            for label in "${current_statuses[@]}"; do
+              edit_command+=(--remove-label "$label")
+            done
+
+            "${edit_command[@]}"
+          fi
+
+          if [[ -n "$new_status" ]]; then
+            if [[ "$IS_PR" == "true" ]]; then
+              gh pr edit "$TARGET_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$new_status"
+            else
+              gh issue edit "$TARGET_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$new_status"
+            fi
+          elif [[ "$clear_statuses" == "true" ]]; then
+            echo "Cleared all S-* status labels."
+          fi
