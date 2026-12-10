@@ -234,12 +234,14 @@ def test_incompatible_weights_never_publish(promotion, name):
     assert_no_publication(root, original)
 
 
-@pytest.mark.parametrize("field", ["artifact", "model", "observation", "policy",
-                                   "sample", "replay"])
-def test_incompatible_manifest_schema_never_publishes(promotion, field):
+@pytest.mark.parametrize("field,version", [
+    ("artifact", 2), ("model", 2), ("observation", 2), ("policy", 2),
+    ("sample", 2), ("replay", 2), ("artifact", True), ("artifact", 1.0),
+])
+def test_incompatible_manifest_schema_never_publishes(promotion, field, version):
     root, path, _, manifest = promotion
     original = (root / "best.pt").read_bytes()
-    manifest["schema_versions"][field] = 2
+    manifest["schema_versions"][field] = version
     write_json(root / "manifest.json", manifest)
     with pytest.raises(RuntimeError):
         run_model_promotion(path)
@@ -273,6 +275,17 @@ def test_invalid_or_incomplete_evaluation_never_publishes(promotion, change):
     root, path, config, _ = promotion
     original = (root / "best.pt").read_bytes()
     write_json(path, {**config, **change})
+    with pytest.raises((ValueError, RuntimeError)):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
+
+@pytest.mark.parametrize("field", ["candidate_manifest", "best_model", "output_dir", "arena"])
+def test_missing_required_setting_never_publishes(promotion, field):
+    root, path, config, _ = promotion
+    original = (root / "best.pt").read_bytes()
+    del config[field]
+    write_json(path, config)
     with pytest.raises((ValueError, RuntimeError)):
         run_model_promotion(path)
     assert_no_publication(root, original)

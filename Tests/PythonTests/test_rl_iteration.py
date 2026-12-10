@@ -243,6 +243,9 @@ def test_invalid_best_leaves_no_candidate(tmp_path, exists):
     {"training_steps": 1.5}, {"game_seed": 2**32},
     {"search_seed": -1}, {"unknown_option": 1},
     {"replay_seed": 2**32 - 1}, {"root_noise_fraction": 2},
+    {"exploration": True}, {"temperature": "1"}, {"root_noise_alpha": 0},
+    {"output_dir": ""}, {"output_dir": None}, {"best_model": False},
+    {"replay_episodes": [None]},
 ])
 def test_invalid_configuration_leaves_no_artifacts(tmp_path, changes):
     config = write_config(tmp_path, "invalid", **changes)
