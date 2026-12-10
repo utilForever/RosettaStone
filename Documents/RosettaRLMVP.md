@@ -4,59 +4,7 @@ This workflow exercises the fixed Wild Mage mirror match through self-play, boun
 
 ## Requirements and build
 
-Use the [Quick Start prerequisites](../README.md#prerequisites): a C++23 compiler, CMake 3.31.6 or newer, vcpkg and Python 3.12 or newer. A CPU is sufficient.
-The optional RL build additionally needs a matching LibTorch/compiler ABI. For the Python trainer, use the selected interpreter's PyTorch installation as LibTorch, and compatible pybind11 headers. Do not mix unrelated Torch binaries.
-
-For both frontends on macOS or Linux, create a virtual environment and install PyTorch and the test requirements. The recorded macOS arm64 run uses Python 3.13.2, PyTorch 2.15.0 and pybind11 3.0.4. NumPy is only needed for the optional NumPy-specific sample-codec tests.
-
-```bash
-python3 -m venv build/rl-venv
-source build/rl-venv/bin/activate
-python -m pip install -r requirements.txt
-python -m pip install numpy==2.4.4
-```
-
-Install Torch for your platform. On macOS, this recipe requires Apple Silicon (arm64) and macOS 14 or newer; PyTorch 2.15.0 does not provide Intel macOS wheels:
-
-```bash
-python -m pip install torch==2.15.0
-```
-
-On Linux, select the CPU wheels explicitly so the C++ build needs no CUDA toolkit:
-
-```bash
-python -m pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-```
-
-Then configure and build with the same virtual environment:
-
-```bash
-cmake -S . -B build/rl-python \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-  -DBUILD_RL=ON -DBUILD_RL_PYTHON=ON \
-  -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')" \
-  -DCMAKE_PREFIX_PATH="$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')"
-cmake --build build/rl-python --config Release \
-  --target UnitTests RosettaRL RosettaRLTests pyRosetta pyRosettaRL \
-           RosettaRLWeightInterop RosettaRLTrainingReference RosettaRLSelfPlaySmoke
-export PYTHONPATH="$PWD/build/rl-python/lib"
-```
-
-On Windows, use the CPU-wheel install command above with the virtual environment's `Scripts/python.exe`, set `$env:PYTHONPATH` to the absolute `build/rl-python/lib/Release` path for a multi-configuration generator, and use `build/rl-python/bin/Release/RosettaRL.exe`. Supply explicit `Python_EXECUTABLE` and Torch CMake prefix paths instead of the shell substitutions above. Match the Release LibTorch distribution and compiler ABI; see the [binding build notes](RosettaRL.md#python-bindings).
-
-For a native-only trainer, PyTorch's Python package and `pyRosettaRL` are not required. Build against an existing CPU LibTorch distribution:
-
-```bash
-cmake -S . -B build/rl \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
-  -DBUILD_RL=ON -DBUILD_RL_PYTHON=OFF \
-  -DCMAKE_PREFIX_PATH=/absolute/path/to/libtorch
-cmake --build build/rl --config Release --target RosettaRL RosettaRLTests UnitTests
-```
-
-The validation script uses only Python's standard library with `--trainer cpp`. The Python interpreter remains a build/test prerequisite. Default builds leave both RL options off and need no Torch installation; the existing README build, `UnitTests`, package installation and pytest commands are unchanged.
+Use the [canonical RosettaRL build recipe](RosettaRL.md#build-with-libtorch), including its native-only and Windows notes. Both trainers share the same C++ model, artifact formats and workflow; the Python frontend additionally needs `BUILD_RL_PYTHON=ON` and the built modules on `PYTHONPATH`. The commands below use the Python-enabled build directory.
 
 ## Complete smoke loops
 
@@ -70,7 +18,7 @@ python Scripts/validate_rl_mvp.py build/rl-python/bin/RosettaRL \
   --trainer python --output build/mvp-smoke-python
 ```
 
-Use `build/rl/bin/RosettaRL` for the native-only build. CTest runs these same checks in temporary directories without retaining artifacts:
+Native-only builds use the same `build/rl-python/bin/RosettaRL` path; run the `--trainer cpp` command above. CTest runs these same checks in temporary directories without retaining artifacts:
 
 ```bash
 ctest --test-dir build/rl-python -C Release -R '^RosettaRLMVP' --output-on-failure
@@ -149,7 +97,7 @@ build/rl-python/bin/UnitTests \
   --test-case='[PlayerAction]*,[PolicyActions]*,[Observation]*,[SchemaGolden]*,[ReplayGame]*,[Determinization]*,[BatchedEvaluator]*,[PUCTSearch]*,[InformationSetSearch]*,[SelfPlaySample]*,[SelfPlayReplay]*,[SelfPlayEpisode]*,[Arena]*'
 python -m pytest -q Tests/PythonTests/test_player_action.py \
   Tests/PythonTests/test_self_play_sample.py Tests/PythonTests/test_self_play_replay.py
-ctest --test-dir build/rl-python -C Release -R '^RosettaRL' --output-on-failure
+ctest --test-dir build/rl-python -C Release -L '^rl$' --no-tests=error --output-on-failure
 ```
 
-CTest supplies the binary paths and Python environment for the optional RL pytest suites, including weights, both trainers, training parity, replay smoke, iteration, arena, promotion and the complete MVP smoke loops. Running plain pytest without those environment variables skips the optional integration suites. The 200-game evaluation is deliberately separate from routine CTest runs.
+The [CPU CI job](../.github/workflows/rl.yml) runs these focused checks. CTest supplies the required binary/module paths for both trainers, parity, weight exchange and MVP smoke; plain pytest can skip optional integration suites without them. The 200-game evaluation stays separate from routine CTest runs.
