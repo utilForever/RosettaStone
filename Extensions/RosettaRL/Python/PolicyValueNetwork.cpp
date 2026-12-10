@@ -7,7 +7,7 @@
 
 #include <RosettaRL/ArenaEvaluation.hpp>
 #include <RosettaRL/ModelPromotion.hpp>
-#include <RosettaRL/NativeTrainer.hpp>
+#include <RosettaRL/Training.hpp>
 #include <RosettaRL/TrainingIteration.hpp>
 
 #include <fstream>
