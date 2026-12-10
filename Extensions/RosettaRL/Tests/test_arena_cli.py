@@ -20,7 +20,8 @@ def main():
         def run(settings):
             path.write_text(json.dumps(settings), encoding="utf-8")
             return subprocess.run([cli, "arena", path], cwd=root,
-                                  capture_output=True, text=True, encoding="utf-8")
+                                  capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace")
 
         result = run(config)
         assert result.returncode == 0, result.stderr

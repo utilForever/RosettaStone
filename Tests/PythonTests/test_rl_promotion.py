@@ -225,9 +225,12 @@ def test_bootstrap_rejects_overlapping_publication_paths(promotion, change):
 def test_incompatible_weights_never_publish(promotion, name):
     root, path, _, _ = promotion
     damaged = root / name
-    archive = torch.jit.load(str(damaged))
+    # Torch's filename overload cannot open Unicode paths on Windows.
+    with damaged.open("rb") as source:
+        archive = torch.jit.load(source)
     archive.model_version = 2
-    archive.save(str(damaged))
+    with damaged.open("wb") as target:
+        torch.jit.save(archive, target)
     original = (root / "best.pt").read_bytes()
     with pytest.raises(RuntimeError, match="Incompatible weight artifact model_version"):
         run_model_promotion(path)
