@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Chris Ohk
 
 #include <RosettaRL/ArenaEvaluation.hpp>
+#include <RosettaRL/ArtifactUtils.hpp>
 #include <RosettaRL/ModelPromotion.hpp>
 #include <RosettaRL/NativeTrainer.hpp>
 #include <RosettaRL/TrainingIteration.hpp>
@@ -38,9 +39,9 @@ int main(int argc, char** argv)
 
             if (argc == 3 && std::filesystem::path(argv[1]) == "iterate")
             {
-                const auto path =
-                    RunTrainingIteration(argv[2], "cpp").generic_u8string();
-                std::cout << std::string(path.begin(), path.end()) << '\n';
+                std::cout << Utils::PathText(
+                                 RunTrainingIteration(argv[2], "cpp"))
+                          << '\n';
                 return EXIT_SUCCESS;
             }
 

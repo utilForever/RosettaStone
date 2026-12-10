@@ -6,6 +6,7 @@
 
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
+#include <RosettaRL/ArtifactUtils.hpp>
 #include <RosettaRL/ModelEvaluator.hpp>
 #include <RosettaRL/NativeTrainer.hpp>
 #include <RosettaRL/TrainingIteration.hpp>
@@ -23,6 +24,7 @@ namespace
 {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
+using namespace Utils;
 using namespace PlayMode;
 
 struct Float32Default
@@ -40,94 +42,29 @@ struct Float32Default
     }
 };
 
-std::string PathText(const fs::path& path)
-{
-    const auto text = path.generic_u8string();
-    return { text.begin(), text.end() };
-}
-
-fs::path Utf8Path(const std::string& text)
-{
-    return fs::path(std::u8string(text.begin(), text.end()));
-}
-
-fs::path ReadPath(const Json& value, const fs::path& base)
-{
-    TORCH_CHECK(
-        value.is_string() && !value.get_ref<const std::string&>().empty(),
-        "Artifact paths must be nonempty strings");
-
-    auto path = fs::weakly_canonical(
-        fs::absolute(base / Utf8Path(value.get_ref<const std::string&>())));
-
-    if (path.filename().empty() && path != path.root_path())
-    {
-        path = path.parent_path();
-    }
-
-    return path;
-}
-
-std::uint64_t Integer(const Json& config, const char* key,
-                      std::uint64_t minimum, std::uint64_t maximum)
-{
-    const auto& value = config.at(key);
-    TORCH_CHECK(value.is_number_integer() && (value.is_number_unsigned() ||
-                                              value.get<std::int64_t>() >= 0),
-                key, " must be an integer in [", minimum, ", ", maximum, "]");
-
-    const auto number = value.get<std::uint64_t>();
-    TORCH_CHECK(number >= minimum && number <= maximum, key,
-                " must be an integer in [", minimum, ", ", maximum, "]");
-
-    return number;
-}
-
-double Real(const Json& config, const char* key, double minimum, double maximum)
-{
-    const auto& value = config.at(key);
-    TORCH_CHECK(value.is_number(), key, " must be a number");
-
-    const auto number = value.get<double>();
-    TORCH_CHECK(std::isfinite(number) && number >= minimum && number <= maximum,
-                key, " is outside its supported range");
-
-    return number;
-}
-
 Json ReadConfig(const fs::path& path)
 {
-    std::ifstream input(path);
-    TORCH_CHECK(input.is_open(), "Cannot open iteration config: ", path);
-
-    const auto provided = Json::parse(input);
-    TORCH_CHECK(provided.is_object(), "Iteration config must be an object");
-
-    Json config = { { "output_dir", nullptr },
-                    { "best_model", nullptr },
-                    { "replay_episodes", Json::array() },
-                    { "episodes", 1 },
-                    { "replay_capacity", 4096 },
-                    { "batch_size", 32 },
-                    { "training_steps", 1 },
-                    { "game_seed", 1081 },
-                    { "search_seed", 42 },
-                    { "replay_seed", 1081 },
-                    { "training_seed", 1081 },
-                    { "simulations", 32 },
-                    { "max_depth", 8 },
-                    { "max_decisions", 512 },
-                    { "exploration", 1.0 },
-                    { "root_noise_alpha", 0.3 },
-                    { "root_noise_fraction", 0.25 },
-                    { "temperature", 1.0 },
-                    { "temperature_turns", 30 } };
-
-    for (const auto& [key, value] : provided.items())
-    {
-        TORCH_CHECK(config.contains(key), "Unknown iteration setting: ", key);
-        config[key] = value;
-    }
+    auto config = Utils::ReadConfig(path,
+                                    { { "output_dir", nullptr },
+                                      { "best_model", nullptr },
+                                      { "replay_episodes", Json::array() },
+                                      { "episodes", 1 },
+                                      { "replay_capacity", 4096 },
+                                      { "batch_size", 32 },
+                                      { "training_steps", 1 },
+                                      { "game_seed", 1081 },
+                                      { "search_seed", 42 },
+                                      { "replay_seed", 1081 },
+                                      { "training_seed", 1081 },
+                                      { "simulations", 32 },
+                                      { "max_depth", 8 },
+                                      { "max_decisions", 512 },
+                                      { "exploration", 1.0 },
+                                      { "root_noise_alpha", 0.3 },
+                                      { "root_noise_fraction", 0.25 },
+                                      { "temperature", 1.0 },
+                                      { "temperature_turns", 30 } },
+                                    "iteration");
 
     const auto base = fs::absolute(path).parent_path();
 
@@ -206,17 +143,9 @@ std::string ReadBytes(const fs::path& path)
     return bytes;
 }
 
-void WriteBytes(const fs::path& path, std::string_view bytes)
-{
-    std::ofstream output(path, std::ios::binary);
-    output.exceptions(std::ios::failbit | std::ios::badbit);
-    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    output.close();
-}
-
 std::array<double, 3> TrainNative(const fs::path& initialWeights,
-                                const std::vector<fs::path>& batches,
-                                const fs::path& candidate)
+                                  const std::vector<fs::path>& batches,
+                                  const fs::path& candidate)
 {
     PolicyValueNetwork model;
     model->to(torch::kCPU, torch::kFloat32);
@@ -292,14 +221,7 @@ std::filesystem::path RunTrainingIteration(
                           { "candidate", PathText(output / "candidate.pt") },
                           { "episode_seeds", Json::array() },
                           { "batch_seeds", Json::array() } };
-        manifest["schema_versions"] = {
-            { "artifact", PolicyValueNetworkImpl::ARTIFACT_VERSION },
-            { "model", PolicyValueNetworkImpl::MODEL_VERSION },
-            { "observation", ObservationSchema::VERSION },
-            { "policy", PolicySchema::VERSION },
-            { "sample", SelfPlaySample::VERSION },
-            { "replay", SelfPlayReplay::VERSION }
-        };
+        manifest["schema_versions"] = SchemaVersions();
 
         initial->SaveWeights(staging / "initial.pt");
 
@@ -366,11 +288,11 @@ std::filesystem::path RunTrainingIteration(
 
         torch::manual_seed(config["training_seed"].get<std::uint32_t>());
 
-        const auto losses =
-            trainer ? trainer(staging / "initial.pt", batches,
-                              staging / "candidate.pt")
-                    : TrainNative(staging / "initial.pt", batches,
-                                  staging / "candidate.pt");
+        const auto losses = trainer
+                                ? trainer(staging / "initial.pt", batches,
+                                          staging / "candidate.pt")
+                                : TrainNative(staging / "initial.pt", batches,
+                                              staging / "candidate.pt");
 
         for (const auto loss : losses)
         {
@@ -386,7 +308,7 @@ std::filesystem::path RunTrainingIteration(
         candidate->to(torch::kCPU, torch::kFloat32);
         candidate->LoadWeights(staging / "candidate.pt");
 
-        WriteBytes(staging / "manifest.json", manifest.dump(2) + "\n");
+        WriteJson(staging / "manifest.json", manifest);
 
         TORCH_CHECK(!fs::exists(fs::symlink_status(output)),
                     "Iteration output appeared before publication: ", output);
