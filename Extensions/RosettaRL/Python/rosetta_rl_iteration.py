@@ -2,12 +2,14 @@
 
 import argparse
 
+# Load Torch's DLLs before the native extension on Windows.
+from rosetta_rl_trainer import train
+
 from pyRosettaRL import (
     PolicyValueNetwork,
     load_training_batch,
     run_training_iteration,
 )
-from rosetta_rl_trainer import train
 
 
 def run_iteration(config_path):
