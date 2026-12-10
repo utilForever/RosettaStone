@@ -18,7 +18,7 @@ separate_arguments(torch_compile_options NATIVE_COMMAND "${TORCH_CXX_FLAGS}")
 
 # RosettaRL model library
 add_library(RosettaRLModel STATIC
-    PolicyValueNetwork.cpp NativeTrainer.cpp TrainingIteration.cpp
+    PolicyValueNetwork.cpp NativeTrainer.cpp TrainingIteration.cpp ArtifactUtils.cpp
     ModelEvaluator.cpp ArenaEvaluation.cpp ModelPromotion.cpp)
 
 # Identify the environment needed to repeat an archived arena decision.
@@ -71,6 +71,7 @@ endif()
 
 # RosettaRL tests
 add_executable(RosettaRLTests
+    Tests/ArtifactUtilsTests.cpp
     Tests/NativeTrainerTests.cpp
     Tests/PolicyValueNetworkTests.cpp
     Tests/WeightArtifactTests.cpp

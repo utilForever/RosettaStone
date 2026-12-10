@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Chris Ohk
+
+#include <RosettaRL/ArtifactUtils.hpp>
+
+#include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
+#include <RosettaRL/PolicyValueNetwork.hpp>
+
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <fstream>
+
+namespace RosettaStone::RL::Utils
+{
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+std::string PathText(const fs::path& path)
+{
+    const auto text = path.generic_u8string();
+    return { text.begin(), text.end() };
+}
+
+fs::path Utf8Path(const std::string& text)
+{
+    return fs::path(std::u8string(text.begin(), text.end()));
+}
+
+fs::path ReadPath(const Json& value, const fs::path& base)
+{
+    TORCH_CHECK(
+        value.is_string() && !value.get_ref<const std::string&>().empty(),
+        "Artifact paths must be nonempty strings");
+
+    auto path = fs::weakly_canonical(
+        fs::absolute(base / Utf8Path(value.get_ref<const std::string&>())));
+
+    if (path.filename().empty() && path != path.root_path())
+    {
+        path = path.parent_path();
+    }
+
+    return path;
+}
+
+Json ReadJson(const fs::path& path, std::string_view description)
+{
+    std::ifstream input(path);
+    TORCH_CHECK(input.is_open(), "Cannot open ", description, ": ", path);
+
+    auto result = Json::parse(input);
+    TORCH_CHECK(result.is_object(), description, " must be a JSON object");
+
+    return result;
+}
+
+Json ReadConfig(const fs::path& path, Json defaults, std::string_view kind)
+{
+    const auto provided = ReadJson(path, std::string(kind) + " config");
+
+    for (const auto& [key, value] : provided.items())
+    {
+        TORCH_CHECK(defaults.contains(key), "Unknown ", kind,
+                    " setting: ", key);
+        defaults[key] = value;
+    }
+
+    return defaults;
+}
+
+std::uint64_t Integer(const Json& config, const char* key,
+                      std::uint64_t minimum, std::uint64_t maximum)
+{
+    const auto& value = config.at(key);
+    TORCH_CHECK(value.is_number_integer() && (value.is_number_unsigned() ||
+                                              value.get<std::int64_t>() >= 0),
+                key, " must be an integer in [", minimum, ", ", maximum, "]");
+
+    const auto number = value.get<std::uint64_t>();
+    TORCH_CHECK(number >= minimum && number <= maximum, key,
+                " must be an integer in [", minimum, ", ", maximum, "]");
+
+    return number;
+}
+
+double Real(const Json& config, const char* key, double minimum, double maximum)
+{
+    const auto& value = config.at(key);
+    TORCH_CHECK(value.is_number(), key, " must be a number");
+
+    const auto number = value.get<double>();
+    TORCH_CHECK(std::isfinite(number) && number >= minimum && number <= maximum,
+                key, " is outside its supported range");
+
+    return number;
+}
+
+void WriteBytes(const fs::path& path, std::string_view bytes)
+{
+    std::ofstream output;
+
+    output.exceptions(std::ios::failbit | std::ios::badbit);
+    output.open(path, std::ios::binary);
+    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    output.close();
+}
+
+void WriteJson(const fs::path& path, const Json& value)
+{
+    WriteBytes(path, value.dump(2) + "\n");
+}
+
+Json SchemaVersions()
+{
+    using namespace PlayMode;
+
+    return { { "artifact", PolicyValueNetworkImpl::ARTIFACT_VERSION },
+             { "model", PolicyValueNetworkImpl::MODEL_VERSION },
+             { "observation", ObservationSchema::VERSION },
+             { "policy", PolicySchema::VERSION },
+             { "sample", SelfPlaySample::VERSION },
+             { "replay", SelfPlayReplay::VERSION } };
+}
+}  // namespace RosettaStone::RL::Utils

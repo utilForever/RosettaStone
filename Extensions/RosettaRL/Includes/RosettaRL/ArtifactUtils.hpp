@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Chris Ohk
+
+#ifndef ROSETTASTONE_RL_ARTIFACT_UTILS_HPP
+#define ROSETTASTONE_RL_ARTIFACT_UTILS_HPP
+
+#include <nlohmann/json_fwd.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+
+namespace RosettaStone::RL::Utils
+{
+std::string PathText(const std::filesystem::path& path);
+std::filesystem::path Utf8Path(const std::string& text);
+std::filesystem::path ReadPath(const nlohmann::json& value,
+                               const std::filesystem::path& base);
+
+nlohmann::json ReadJson(const std::filesystem::path& path,
+                        std::string_view description);
+nlohmann::json ReadConfig(const std::filesystem::path& path,
+                          nlohmann::json defaults, std::string_view kind);
+std::uint64_t Integer(const nlohmann::json& config, const char* key,
+                      std::uint64_t minimum, std::uint64_t maximum);
+double Real(const nlohmann::json& config, const char* key, double minimum,
+            double maximum);
+
+void WriteBytes(const std::filesystem::path& path, std::string_view bytes);
+void WriteJson(const std::filesystem::path& path, const nlohmann::json& value);
+nlohmann::json SchemaVersions();
+}  // namespace RosettaStone::RL::Utils
+
+#endif  // ROSETTASTONE_RL_ARTIFACT_UTILS_HPP
