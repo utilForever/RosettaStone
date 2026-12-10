@@ -1,17 +1,15 @@
 // Copyright (c) 2026 Chris Ohk
 
 #include <RosettaRL/ArenaEvaluation.hpp>
+#include <RosettaRL/ArtifactUtils.hpp>
 #include <RosettaRL/ModelPromotion.hpp>
-#include <RosettaRL/PolicyValueNetwork.hpp>
 
-#include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
-
+#include <c10/util/Exception.h>
 #include <torch/version.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <cmath>
-#include <fstream>
+#include <limits>
 
 namespace RosettaStone::RL
 {
@@ -19,50 +17,7 @@ namespace
 {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
-
-std::string PathText(const fs::path& path)
-{
-    const auto text = path.generic_u8string();
-    return { text.begin(), text.end() };
-}
-
-fs::path ReadPath(const Json& value, const fs::path& base)
-{
-    TORCH_CHECK(
-        value.is_string() && !value.get_ref<const std::string&>().empty(),
-        "Artifact paths must be nonempty strings");
-
-    const auto& text = value.get_ref<const std::string&>();
-    auto path = fs::weakly_canonical(
-        fs::absolute(base / fs::path(std::u8string(text.begin(), text.end()))));
-
-    if (path.filename().empty() && path != path.root_path())
-    {
-        path = path.parent_path();
-    }
-
-    return path;
-}
-
-Json ReadJson(const fs::path& path)
-{
-    std::ifstream input(path);
-    TORCH_CHECK(input.is_open(), "Cannot open promotion input: ", path);
-
-    auto result = Json::parse(input);
-    TORCH_CHECK(result.is_object(), "Promotion inputs must be JSON objects");
-
-    return result;
-}
-
-void WriteJson(const fs::path& path, const Json& value)
-{
-    std::ofstream output;
-    output.exceptions(std::ios::failbit | std::ios::badbit);
-    output.open(path, std::ios::binary);
-    output << value.dump(2) << '\n';
-    output.close();
-}
+using namespace Utils;
 
 bool Exists(const fs::path& path)
 {
@@ -95,15 +50,7 @@ void CheckOutputAliases(fs::path path, const fs::path& lock)
 
 Json CheckManifest(const Json& manifest)
 {
-    using namespace PlayMode;
-
-    const Json versions = { { "artifact",
-                              PolicyValueNetworkImpl::ARTIFACT_VERSION },
-                            { "model", PolicyValueNetworkImpl::MODEL_VERSION },
-                            { "observation", ObservationSchema::VERSION },
-                            { "policy", PolicySchema::VERSION },
-                            { "sample", SelfPlaySample::VERSION },
-                            { "replay", SelfPlayReplay::VERSION } };
+    const auto versions = SchemaVersions();
     TORCH_CHECK(manifest.at("format_version").is_number_integer() &&
                     manifest.at("format_version") == 1 &&
                     manifest.at("status") == "candidate_ready",
@@ -130,11 +77,9 @@ Json CheckManifest(const Json& manifest)
     for (const char* key :
          { "game_seed", "search_seed", "replay_seed", "training_seed" })
     {
-        TORCH_CHECK(config.at(key).is_number_unsigned() ||
-                        (config.at(key).is_number_integer() &&
-                         config.at(key).get<std::int64_t>() >= 0),
-                    "Missing training seed: ", key);
+        Integer(config, key, 0, std::numeric_limits<std::uint64_t>::max());
     }
+
     const auto& losses = manifest.at("losses");
     TORCH_CHECK(losses.at("step").is_number_integer() &&
                     losses.at("step").get<double>() > 0 &&
@@ -143,9 +88,8 @@ Json CheckManifest(const Json& manifest)
 
     for (const char* key : { "policy", "value", "total" })
     {
-        TORCH_CHECK(losses.at(key).is_number() &&
-                        std::isfinite(losses.at(key).get<double>()),
-                    "Training losses must be finite");
+        constexpr auto maxReal = std::numeric_limits<double>::max();
+        Real(losses, key, -maxReal, maxReal);
     }
 
     return versions;
@@ -171,30 +115,20 @@ struct PromotionLock
 
 std::string RunModelPromotion(const std::filesystem::path& configPath)
 {
-    auto config = ReadJson(configPath);
+    const auto config = ReadConfig(configPath,
+                                   { { "candidate_manifest", nullptr },
+                                     { "best_model", nullptr },
+                                     { "output_dir", nullptr },
+                                     { "threshold", 0.55 },
+                                     { "arena", nullptr } },
+                                   "promotion");
 
-    for (const auto& [key, value] : config.items())
-    {
-        TORCH_CHECK(key == "candidate_manifest" || key == "best_model" ||
-                        key == "output_dir" || key == "threshold" ||
-                        key == "arena",
-                    "Unknown promotion setting: ", key);
-    }
-
-    if (!config.contains("threshold"))
-    {
-        config["threshold"] = 0.55;
-    }
-
-    TORCH_CHECK(config["threshold"].is_number(), "threshold must be a number");
-
-    const auto threshold = config["threshold"].get<double>();
-    TORCH_CHECK(std::isfinite(threshold) && threshold > 0.5 && threshold <= 1.0,
-                "threshold must be in (0.5, 1]");
+    const auto threshold = Real(config, "threshold", 0.5, 1.0);
+    TORCH_CHECK(threshold > 0.5, "threshold must be in (0.5, 1]");
 
     const auto base = fs::absolute(configPath).parent_path();
     const auto manifestPath = ReadPath(config.at("candidate_manifest"), base);
-    const auto manifest = ReadJson(manifestPath);
+    const auto manifest = ReadJson(manifestPath, "candidate manifest");
     const auto versions = CheckManifest(manifest);
     const auto candidate =
         ReadPath(manifest.at("candidate"), manifestPath.parent_path());

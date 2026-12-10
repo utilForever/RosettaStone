@@ -121,6 +121,9 @@ def test_arena_preserves_cpu_autocast_on_success_and_failure(tmp_path):
 @pytest.mark.parametrize("changes", [
     {"seeds": []}, {"start_player": True}, {"max_decisions": 1},
     {"root_noise_fraction": 0.25}, {"incumbent": "missing.pt"},
+    {"exploration": True}, {"exploration": "1"},
+    {"candidate": ""}, {"candidate": False},
+    {"seeds": [{"game_seed": True, "search_seed": 42}]},
 ])
 def test_arena_rejects_invalid_or_incomplete_runs(tmp_path, changes):
     path = write_config(tmp_path, **changes)
