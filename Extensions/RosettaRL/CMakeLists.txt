@@ -247,3 +247,7 @@ if (BUILD_RL_PYTHON)
             "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_self_play_smoke.py"
     )
 endif()
+
+# Keep the optional CPU regression suite selectable without the long baseline.
+get_property(rl_tests DIRECTORY PROPERTY TESTS)
+set_tests_properties(${rl_tests} PROPERTIES LABELS rl)
