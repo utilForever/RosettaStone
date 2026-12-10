@@ -6,11 +6,9 @@
 #include <nlohmann/json.hpp>
 
 #include <Rosetta/PlayMode/Agents/Arena.hpp>
+#include <RosettaRL/ArtifactUtils.hpp>
 #include <RosettaRL/ModelEvaluator.hpp>
 
-#include <cmath>
-#include <cstdint>
-#include <fstream>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -21,46 +19,21 @@ namespace
 {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
+using namespace Utils;
 using namespace PlayMode;
-
-fs::path Utf8Path(const std::string& text)
-{
-    return fs::path(std::u8string(text.begin(), text.end()));
-}
-
-std::uint64_t Integer(const Json& config, const char* key,
-                      std::uint64_t minimum, std::uint64_t maximum)
-{
-    const auto& value = config.at(key);
-    TORCH_CHECK(value.is_number_integer() && (value.is_number_unsigned() ||
-                                              value.get<std::int64_t>() >= 0),
-                key, " must be an integer in [", minimum, ", ", maximum, "]");
-
-    const auto number = value.get<std::uint64_t>();
-    TORCH_CHECK(number >= minimum && number <= maximum, key,
-                " must be an integer in [", minimum, ", ", maximum, "]");
-
-    return number;
-}
 
 Json ReadConfig(const fs::path& path)
 {
-    std::ifstream input(path);
-    TORCH_CHECK(input.is_open(), "Cannot open arena config: ", path);
-
-    const auto provided = Json::parse(input);
-    TORCH_CHECK(provided.is_object(), "Arena config must be an object");
-
-    Json config = { { "candidate", nullptr },   { "incumbent", nullptr },
-                    { "seeds", Json::array() }, { "simulations", 32 },
-                    { "max_depth", 8 },         { "max_decisions", 512 },
-                    { "exploration", 1.0 },     { "start_player", 1 } };
-
-    for (const auto& [key, value] : provided.items())
-    {
-        TORCH_CHECK(config.contains(key), "Unknown arena setting: ", key);
-        config[key] = value;
-    }
+    auto config = Utils::ReadConfig(path,
+                                    { { "candidate", nullptr },
+                                      { "incumbent", nullptr },
+                                      { "seeds", Json::array() },
+                                      { "simulations", 32 },
+                                      { "max_depth", 8 },
+                                      { "max_decisions", 512 },
+                                      { "exploration", 1.0 },
+                                      { "start_player", 1 } },
+                                    "arena");
 
     for (const char* key : { "candidate", "incumbent" })
     {
@@ -75,9 +48,7 @@ Json ReadConfig(const fs::path& path)
             const auto modelPath =
                 fs::canonical(fs::absolute(path).parent_path() /
                               Utf8Path(value.get_ref<const std::string&>()));
-            const auto text = modelPath.generic_u8string();
-
-            value = std::string(text.begin(), text.end());
+            value = PathText(modelPath);
         }
     }
 
@@ -105,12 +76,7 @@ Json ReadConfig(const fs::path& path)
     Integer(config, "max_decisions", 1, maxSize);
     Integer(config, "start_player", 1, 2);
 
-    TORCH_CHECK(config["exploration"].is_number(),
-                "exploration must be a number");
-
-    const auto exploration = config["exploration"].get<double>();
-    TORCH_CHECK(std::isfinite(exploration) && exploration >= 0.0,
-                "exploration must be finite and nonnegative");
+    Real(config, "exploration", 0.0, std::numeric_limits<double>::max());
 
     return config;
 }
