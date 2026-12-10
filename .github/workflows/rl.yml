@@ -1,0 +1,85 @@
+name: Reinforcement Learning
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  rl-cpu:
+    runs-on: ubuntu-24.04
+    name: 🤖 Reinforcement Learning - CPU
+    timeout-minutes: 45
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -yq autoconf autoconf-archive automake libtool ninja-build
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+          python -m pip install --only-binary=:all: torch==2.15.0 \
+            --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --only-binary=:all: pybind11==3.0.4 numpy==2.4.4
+      - name: Configure Build
+        run: |
+          cmake -S . -B build/rl-python -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DBUILD_RL=ON -DBUILD_RL_PYTHON=ON \
+            -DPython_EXECUTABLE="$(python -c 'import sys; print(sys.executable)')" \
+            -Dpybind11_DIR="$(python -m pybind11 --cmakedir)" \
+            -DCMAKE_PREFIX_PATH="$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')"
+      - name: Build
+        run: |
+          cmake --build build/rl-python --config Release --parallel 2 \
+            --target UnitTests RosettaRL RosettaRLTests pyRosetta pyRosettaRL \
+                     RosettaRLWeightInterop RosettaRLTrainingReference RosettaRLSelfPlaySmoke
+      - name: Check RL runtime
+        env:
+          PYTHONPATH: ${{ github.workspace }}/build/rl-python/lib
+        run: python -c 'import torch, pyRosetta, pyRosettaRL; assert torch.version.cuda is None'
+      - name: Run Unit Test
+        run: |
+          build/rl-python/bin/UnitTests \
+            --test-case='[PlayerAction]*,[PolicyActions]*,[Observation]*,[SchemaGolden]*,[ReplayGame]*,[Determinization]*,[BatchedEvaluator]*,[PUCTSearch]*,[InformationSetSearch]*,[SelfPlaySample]*,[SelfPlayReplay]*,[SelfPlayEpisode]*,[Arena]*'
+      - name: Run Python Test
+        env:
+          PYTHONPATH: ${{ github.workspace }}/build/rl-python/lib
+        run: |
+          python -m pytest -q -ra Tests/PythonTests/test_player_action.py \
+            Tests/PythonTests/test_self_play_sample.py Tests/PythonTests/test_self_play_replay.py
+      - name: Run RL Regression Tests
+        run: |
+          ctest --test-dir build/rl-python -C Release -L '^rl$' \
+            --no-tests=error --output-on-failure \
+            --output-junit "$PWD/build/rl-python/rl-results.xml"
+      - name: Upload Test Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-cpu-test-results
+          path: |
+            build/rl-python/rl-results.xml
+            build/rl-python/Testing/Temporary/
+            build/rl-python/CMakeFiles/CMakeConfigureLog.yaml

@@ -16,10 +16,11 @@ endif()
 # LibTorch compile options
 separate_arguments(torch_compile_options NATIVE_COMMAND "${TORCH_CXX_FLAGS}")
 
-# RosettaRL model library
+# Optional model, shared training operations and workflow orchestration.
+# Simulation, search and replay remain in the Torch-free RosettaStone target.
 add_library(RosettaRLModel STATIC
-    PolicyValueNetwork.cpp NativeTrainer.cpp TrainingIteration.cpp ArtifactUtils.cpp
-    ModelEvaluator.cpp ArenaEvaluation.cpp ModelPromotion.cpp)
+    PolicyValueNetwork.cpp Training.cpp NativeTrainer.cpp ModelEvaluator.cpp
+    TrainingIteration.cpp ArtifactUtils.cpp ArenaEvaluation.cpp ModelPromotion.cpp)
 
 # Identify the environment needed to repeat an archived arena decision.
 get_target_property(rl_engine_sources RosettaStone SOURCES)
@@ -246,3 +247,7 @@ if (BUILD_RL_PYTHON)
             "${PROJECT_SOURCE_DIR}/Tests/PythonTests/test_rl_self_play_smoke.py"
     )
 endif()
+
+# Keep the optional CPU regression suite selectable without the long baseline.
+get_property(rl_tests DIRECTORY PROPERTY TESTS)
+set_tests_properties(${rl_tests} PROPERTIES LABELS rl)

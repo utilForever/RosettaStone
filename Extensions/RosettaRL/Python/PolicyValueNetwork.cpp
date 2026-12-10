@@ -7,7 +7,7 @@
 
 #include <RosettaRL/ArenaEvaluation.hpp>
 #include <RosettaRL/ModelPromotion.hpp>
-#include <RosettaRL/NativeTrainer.hpp>
+#include <RosettaRL/Training.hpp>
 #include <RosettaRL/TrainingIteration.hpp>
 
 #include <fstream>
@@ -18,6 +18,8 @@ using namespace RosettaStone::RL;
 PYBIND11_MODULE(pyRosettaRL, module)
 {
     py::module_::import("torch");
+
+    module.attr("TRAINING_LEARNING_RATE") = TRAINING_LEARNING_RATE;
 
     torch::python::bind_module<PolicyValueNetworkImpl>(module,
                                                        "PolicyValueNetwork")
