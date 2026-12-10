@@ -13,6 +13,9 @@
 
 namespace RosettaStone::RL
 {
+//! Fixed MVP SGD learning rate used by both training frontends.
+inline constexpr double TRAINING_LEARNING_RATE = 0.01;
+
 //! Policy, value and regularized total losses on the forward pass's graph.
 std::array<torch::Tensor, 3> ComputeTrainingLosses(
     const PolicyValueNetworkImpl& model,

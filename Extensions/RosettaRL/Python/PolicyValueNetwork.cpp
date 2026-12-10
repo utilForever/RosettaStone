@@ -19,6 +19,8 @@ PYBIND11_MODULE(pyRosettaRL, module)
 {
     py::module_::import("torch");
 
+    module.attr("TRAINING_LEARNING_RATE") = TRAINING_LEARNING_RATE;
+
     torch::python::bind_module<PolicyValueNetworkImpl>(module,
                                                        "PolicyValueNetwork")
         .def(py::init<>())

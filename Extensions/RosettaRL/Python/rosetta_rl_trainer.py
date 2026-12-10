@@ -2,6 +2,8 @@
 
 import torch
 
+from pyRosettaRL import TRAINING_LEARNING_RATE
+
 
 def train(model, batches, checkpoint):
     """Train the bound model and save shared weights after all batches succeed.
@@ -9,7 +11,7 @@ def train(model, batches, checkpoint):
     Each batch contains observations, policy targets and outcomes. Returns the
     final batch's pre-update (policy, value, total) losses as Python floats.
     """
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    optimizer = torch.optim.SGD(model.parameters(), lr=TRAINING_LEARNING_RATE)
     model.train()
     last_losses = None
 

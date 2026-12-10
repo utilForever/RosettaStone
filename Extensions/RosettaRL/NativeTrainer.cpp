@@ -7,7 +7,8 @@
 namespace RosettaStone::RL
 {
 NativeTrainer::NativeTrainer(PolicyValueNetwork model)
-    : m_model(std::move(model)), m_optimizer(m_model->parameters(), 0.01)
+    : m_model(std::move(model)),
+      m_optimizer(m_model->parameters(), TRAINING_LEARNING_RATE)
 {
     // Do nothing
 }
