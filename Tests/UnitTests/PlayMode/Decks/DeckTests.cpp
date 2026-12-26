@@ -9,10 +9,13 @@
 #include <Rosetta/Common/Enums/CardEnums.hpp>
 #include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Decks/Deck.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 #include <Rosetta/PlayMode/Games/GameConfig.hpp>
 #include <Rosetta/PlayMode/Utils/DeckCode.hpp>
 
+#include <algorithm>
 #include <limits>
+#include <utility>
 
 using namespace RosettaStone;
 using namespace PlayMode;
@@ -75,6 +78,88 @@ TEST_CASE("[Deck] - SafeEditingBoundaries")
     CHECK_EQ(deck.GetNumOfCards(), 0u);
     CHECK(deck.GetCardIDs().empty());
     CHECK_THROWS_AS(deck.GetCard(0), std::out_of_range);
+
+    deck = GetSupportedDeckManifest("fixed_deck_mirror_v1").deck;
+    const auto original = deck.GetCardIDs();
+
+    CHECK_FALSE(deck.AddCard("CS2_168", 1));
+    CHECK_FALSE(deck.AddCard("CS2_029", 0));
+    CHECK_FALSE(deck.DeleteCard("CS2_029", 0));
+    CHECK_FALSE(deck.DeleteCard("missing_card", 1));
+    CHECK(deck.GetCardIDs() == original);
+    CHECK_EQ(deck.GetCards().size(), START_DECK_SIZE);
+    CHECK_THROWS_AS(deck.GetCard(15), std::out_of_range);
+
+    CHECK(deck.DeleteCard("CS2_029", 1));
+    CHECK_EQ(deck.GetNumOfCards(), 29u);
+    CHECK_EQ(deck.GetNumCardInDeck("CS2_029"), 1u);
+    CHECK_EQ(deck.GetNumCardInDeck("CS2_032"), 2u);
+    REQUIRE(deck.AddCard("CS2_231", 2));
+    CHECK_EQ(deck.GetNumOfCards(), 31u);
+    CHECK_THROWS_WITH_AS(deck.ValidateConstruction(),
+                         doctest::Contains("exactly 30"),
+                         std::invalid_argument);
+    CHECK_EQ(deck.GetCards().size(), 31u);
+    CHECK_THROWS_AS(GameConfig::MakeStartingDeck(deck), std::invalid_argument);
+    REQUIRE(deck.DeleteCard("CS2_231", 1));
+    CHECK_EQ(deck.GetNumOfCards(), 30u);
+    CHECK_NOTHROW(deck.ValidateConstruction());
+
+    CHECK(deck.DeleteCard("CS2_029", std::numeric_limits<std::size_t>::max()));
+    CHECK_EQ(deck.GetNumOfCards(), 29u);
+    CHECK_EQ(deck.GetNumCardInDeck("CS2_029"), 0u);
+    CHECK_EQ(deck.GetNumCardInDeck("CS2_032"), 2u);
+    CHECK_EQ(deck.GetCardIDs().size(), 29u);
+    CHECK_EQ(deck.GetCards().size(), 29u);
+    CHECK_EQ(deck.GetCards().back()->id, "CS2_231");
+}
+
+TEST_CASE("[Deck] - CountsFollowEntriesAfterMove")
+{
+    auto manifest = GetSupportedDeckManifest("fixed_deck_mirror_v1");
+    const auto fingerprint = manifest.Fingerprint();
+    auto moved = std::move(manifest.deck);
+
+    CHECK_EQ(moved.GetNumOfCards(), START_DECK_SIZE);
+    CHECK_NOTHROW(moved.ValidateConstruction());
+    CHECK_EQ(manifest.deck.GetNumOfCards(), manifest.deck.GetCards().size());
+
+    if (manifest.deck.GetCards().empty())
+    {
+        CHECK_THROWS_AS(manifest.Validate(), std::invalid_argument);
+        CHECK_THROWS_AS(manifest.Fingerprint(), std::invalid_argument);
+    }
+
+    manifest.deck = std::move(moved);
+
+    CHECK_EQ(moved.GetNumOfCards(), moved.GetCardIDs().size());
+    CHECK_EQ(manifest.Fingerprint(), fingerprint);
+}
+
+TEST_CASE("[Deck] - WildCoreCards")
+{
+    auto manifest = GetSupportedDeckManifest("fixed_deck_mirror_v1");
+    auto& deck = manifest.deck;
+
+    REQUIRE(deck.DeleteCard("CS2_168", 1));
+    REQUIRE(deck.AddCard("CS3_035", 1));  // Nozdormu the Eternal
+    CHECK_NOTHROW(GameConfig::MakeStartingDeck(deck));
+    CHECK_THROWS_WITH_AS(manifest.Validate(),
+                         "Unsupported RL deck card: CS3_035",
+                         std::invalid_argument);
+
+    REQUIRE(deck.DeleteCard("CS2_029", 1));
+    REQUIRE(deck.AddCard("CORE_CS2_029", 1));
+    CHECK_EQ(deck.GetNumCardInDeck("CS2_029"), 1u);
+    CHECK_EQ(deck.GetNumCardInDeck("CORE_CS2_029"), 1u);
+    CHECK_FALSE(deck.AddCard("CS2_029", 1));
+    CHECK_FALSE(deck.AddCard("CORE_CS2_029", 1));
+    CHECK_NOTHROW(deck.ValidateConstruction());
+
+    REQUIRE(deck.DeleteCard("CS3_035", 1));
+    REQUIRE(deck.AddCard("CORE_DAL_609", 1));  // Legendary Kalecgos
+    CHECK_FALSE(deck.AddCard("DAL_609", 1));
+    CHECK_NOTHROW(deck.ValidateConstruction());
 }
 
 TEST_CASE("[Deck] - InvalidConstruction")
@@ -170,6 +255,60 @@ TEST_CASE("[Deck] - DeckSizeModifiers")
     CHECK_EQ(deck.GetRequiredSize(), 1u);
     CHECK_THROWS_WITH_AS(deck.ValidateConstruction(),
                          "Deck requires exactly 1 card", std::invalid_argument);
+}
+
+TEST_CASE("[Deck] - RequiredSizeFollowsPrinceRenathal")
+{
+    auto deck = GetSupportedDeckManifest("fixed_deck_mirror_v1").deck;
+
+    CHECK_EQ(deck.GetRequiredSize(), 30u);
+    REQUIRE(deck.DeleteCard("CS2_168", 1));
+    REQUIRE(deck.AddCard("REV_018", 1));
+    CHECK_EQ(deck.GetRequiredSize(), 40u);
+    CHECK_FALSE(deck.AddCard("REV_018", 1));
+    CHECK_THROWS_WITH_AS(deck.ValidateConstruction(),
+                         doctest::Contains("exactly 40"),
+                         std::invalid_argument);
+    CHECK_EQ(deck.GetCards().size(), 30u);
+    CHECK_THROWS_WITH_AS(GameConfig::MakeStartingDeck(deck),
+                         doctest::Contains("exactly 40"),
+                         std::invalid_argument);
+
+    for (const auto* id : { "CS2_231", "CS2_121", "CS2_122", "CS2_124" })
+    {
+        REQUIRE(deck.AddCard(id, 2));
+    }
+
+    REQUIRE(deck.AddCard("CS2_127", 1));
+    CHECK_EQ(deck.GetNumOfCards(), 39u);
+    CHECK_THROWS_WITH_AS(deck.ValidateConstruction(),
+                         doctest::Contains("exactly 40"),
+                         std::invalid_argument);
+    CHECK_FALSE(deck.AddCard("CS2_023", 2));
+    REQUIRE(deck.AddCard("CS2_168", 1));
+    CHECK_NOTHROW(deck.ValidateConstruction());
+    CHECK_THROWS_WITH_AS(GameConfig::MakeStartingDeck(deck),
+                         "Unsupported simulation deck size: 40",
+                         std::invalid_argument);
+
+    const auto original = deck.GetCardIDs();
+    const auto cards = deck.GetCards();
+
+    REQUIRE_EQ(cards.size(), 40u);
+    CHECK(std::ranges::equal(cards, original, {}, &Card::id));
+    CHECK_FALSE(deck.AddCard("CS2_127", 1));
+    CHECK_EQ(deck.GetCardIDs(), original);
+
+    REQUIRE(deck.DeleteCard("REV_018", 1));
+    CHECK_EQ(deck.GetRequiredSize(), 30u);
+    CHECK_EQ(deck.GetNumOfCards(), 39u);
+    REQUIRE(deck.AddCard("CS2_127", 1));
+    CHECK_THROWS_WITH_AS(deck.ValidateConstruction(),
+                         doctest::Contains("exactly 30"),
+                         std::invalid_argument);
+    REQUIRE(deck.DeleteCard("CS2_127", 1));
+    REQUIRE(deck.AddCard("REV_018", 1));
+    CHECK_NOTHROW(deck.ValidateConstruction());
 }
 
 TEST_CASE("[Deck] - GetNumCardInDeck")

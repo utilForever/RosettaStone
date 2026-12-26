@@ -67,6 +67,38 @@ def test_safe_editing_boundaries():
     with pytest.raises(TypeError):
         deck.add_card("CS2_029", -1)
 
+    deck = pyRosetta.supported_deck_manifest("fixed_deck_mirror_v1").deck
+    original = deck.card_ids()
+    assert not deck.add_card("CS2_168", 1)
+    assert not deck.add_card("CS2_029", 0)
+    assert not deck.delete_card("CS2_029", 0)
+    assert not deck.delete_card("missing_card", 1)
+    assert deck.card_ids() == original
+    assert len(deck.cards()) == 30
+    with pytest.raises(IndexError):
+        deck.card(15)
+
+    assert deck.delete_card("CS2_029", 1)
+    assert deck.num_of_cards() == 29
+    assert deck.num_card_in_deck("CS2_029") == 1
+    assert deck.num_card_in_deck("CS2_032") == 2
+    assert deck.add_card("CS2_231", 2)
+    assert deck.num_of_cards() == 31
+    with pytest.raises(ValueError, match="exactly 30"):
+        deck.validate_construction()
+    assert len(deck.cards()) == 31
+    assert deck.delete_card("CS2_231", 1)
+    assert deck.num_of_cards() == 30
+    assert deck.validate_construction() is None
+
+    assert deck.delete_card("CS2_029", 2 * sys.maxsize + 1)
+    assert deck.num_of_cards() == 29
+    assert deck.num_card_in_deck("CS2_029") == 0
+    assert deck.num_card_in_deck("CS2_032") == 2
+    assert len(deck.card_ids()) == 29
+    assert len(deck.cards()) == 29
+    assert deck.cards()[-1].id == "CS2_231"
+
 
 @pytest.mark.parametrize("format_type,deck_class,error", [
     (pyRosetta.FormatType.UNKNOWN, pyRosetta.CardClass.MAGE, "format"),
@@ -82,6 +114,29 @@ def test_invalid_deck_class_or_format(format_type, deck_class, error):
     assert deck.add_card("CS2_168", 1)
     with pytest.raises(ValueError, match=error):
         deck.validate_construction()
+
+
+def test_wild_core_cards_and_copy_limits():
+    manifest = pyRosetta.supported_deck_manifest("fixed_deck_mirror_v1")
+    deck = manifest.deck
+    assert deck.delete_card("CS2_168", 1)
+    assert deck.add_card("CS3_035", 1)
+    assert deck.validate_construction() is None
+    with pytest.raises(ValueError, match="Unsupported RL deck card: CS3_035"):
+        manifest.validate()
+
+    assert not deck.add_card("CORE_CS2_029", 1)
+    assert deck.delete_card("CS2_029", 1)
+    assert deck.add_card("CORE_CS2_029", 1)
+    assert deck.num_card_in_deck("CS2_029") == 1
+    assert deck.num_card_in_deck("CORE_CS2_029") == 1
+    assert not deck.add_card("CS2_029", 1)
+    assert not deck.add_card("CORE_CS2_029", 1)
+    assert deck.delete_card("CS3_035", 1)
+    assert deck.add_card("DAL_609", 1)
+    assert not deck.add_card("CORE_DAL_609", 1)
+    assert deck.num_of_cards() == len(deck.cards()) == len(deck.card_ids()) == 30
+    assert deck.validate_construction() is None
 
 
 def test_non_collectible_card():
@@ -126,9 +181,51 @@ def test_required_size_uses_card_metadata(monkeypatch):
     assert deck.required_size() == 20
     with pytest.raises(ValueError, match="exactly 20"):
         deck.validate_construction()
+    source = pyRosetta.supported_deck_manifest("fixed_deck_mirror_v1").deck
+    for card_id in source.card_ids()[:19]:
+        assert deck.add_card(card_id, 1)
+    assert len(deck.cards()) == 20
+    assert deck.validate_construction() is None
     monkeypatch.setattr(card, "game_tags", {**card.game_tags, tag: -1})
     with pytest.raises(ValueError, match="Invalid deck size modifier"):
         deck.required_size()
+
+
+def test_required_size_follows_prince_renathal():
+    deck = pyRosetta.supported_deck_manifest("fixed_deck_mirror_v1").deck
+    assert deck.required_size() == 30
+    assert deck.delete_card("CS2_168", 1)
+    assert deck.add_card("REV_018", 1)
+    assert deck.required_size() == 40
+    assert not deck.add_card("REV_018", 1)
+    with pytest.raises(ValueError, match="exactly 40"):
+        deck.validate_construction()
+    assert len(deck.cards()) == 30
+
+    for card_id in ["CS2_231", "CS2_121", "CS2_122", "CS2_124"]:
+        assert deck.add_card(card_id, 2)
+    assert deck.add_card("CS2_127", 1)
+    assert deck.num_of_cards() == 39
+    with pytest.raises(ValueError, match="exactly 40"):
+        deck.validate_construction()
+    assert not deck.add_card("CS2_023", 2)
+    assert deck.add_card("CS2_168", 1)
+    assert deck.validate_construction() is None
+    original = deck.card_ids()
+    assert len(original) == 40
+    assert [card.id for card in deck.cards()] == original
+    assert not deck.add_card("CS2_127", 1)
+    assert deck.card_ids() == original
+
+    assert deck.delete_card("REV_018", 1)
+    assert deck.required_size() == 30
+    assert deck.num_of_cards() == 39
+    assert deck.add_card("CS2_127", 1)
+    with pytest.raises(ValueError, match="exactly 30"):
+        deck.validate_construction()
+    assert deck.delete_card("CS2_127", 1)
+    assert deck.add_card("REV_018", 1)
+    assert deck.validate_construction() is None
 
 
 def test_cards_preserve_order_and_borrow_card_objects():
