@@ -43,6 +43,10 @@ class Deck
     //! Returns the sum of the current copy counts, including draft decks.
     std::size_t GetNumOfCards() const;
 
+    //! Returns the required size set by DECK_RULE_MOD_DECK_SIZE, or 30.
+    //! Invalid or conflicting values throw std::invalid_argument.
+    std::size_t GetRequiredSize() const;
+
     //! Returns the unique number of cards in deck.
     //! \return The unique number of cards in deck.
     std::size_t GetUniqueNumOfCards() const;

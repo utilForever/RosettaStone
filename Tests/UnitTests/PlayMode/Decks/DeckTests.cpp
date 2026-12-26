@@ -19,6 +19,7 @@ TEST_CASE("[Deck] - Constructors")
     const Deck deck1;
     CHECK_EQ(deck1.GetClass(), CardClass::INVALID);
     CHECK_EQ(deck1.GetNumOfCards(), 0u);
+    CHECK_EQ(deck1.GetRequiredSize(), 30u);
 
     const Deck deck2(FormatType::STANDARD, CardClass::MAGE);
     CHECK_EQ(deck2.GetFormatType(), FormatType::STANDARD);
@@ -54,6 +55,37 @@ TEST_CASE("[Deck] - CardControl")
     CHECK_EQ(deck.GetUniqueNumOfCards(), 0u);
     CHECK_FALSE(deck.DeleteCard(mageCards.at(0)->id, 1));
     CHECK_FALSE(deck.DeleteCard(druidCards.at(0)->id, 1));
+}
+
+TEST_CASE("[Deck] - DeckSizeModifiers")
+{
+    constexpr auto tag = GameTag::DECK_RULE_MOD_DECK_SIZE;
+
+    CHECK_FALSE(Cards::GetInstance().FindCardByID("CS2_168")->HasGameTag(tag));
+    CHECK_EQ(Cards::FindCardByID("REV_018")->gameTags.at(tag), 40);
+
+    for (const auto* id : { "BOT_914", "DAL_800" })
+    {
+        CAPTURE(id);
+
+        Deck deck(FormatType::WILD, CardClass::MAGE);
+
+        REQUIRE(deck.AddCard(id, 1));
+        CHECK_EQ(deck.GetRequiredSize(), 1u);
+
+        REQUIRE(deck.AddCard("REV_018", 1));
+        CHECK_THROWS_WITH_AS(deck.GetRequiredSize(),
+                             doctest::Contains("Conflicting deck size"),
+                             std::invalid_argument);
+        REQUIRE(deck.DeleteCard(id, 1));
+        CHECK_EQ(deck.GetRequiredSize(), 40u);
+    }
+
+    Deck deck(FormatType::WILD, CardClass::MAGE);
+
+    REQUIRE(deck.AddCard("BOT_914", 1));
+    REQUIRE(deck.AddCard("DAL_800", 1));
+    CHECK_EQ(deck.GetRequiredSize(), 1u);
 }
 
 TEST_CASE("[Deck] - GetNumCardInDeck")

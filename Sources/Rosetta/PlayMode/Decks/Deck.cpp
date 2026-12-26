@@ -8,6 +8,8 @@
 #include <Rosetta/PlayMode/Decks/Deck.hpp>
 
 #include <algorithm>
+#include <optional>
+#include <stdexcept>
 
 namespace RosettaStone::PlayMode
 {
@@ -37,6 +39,37 @@ std::size_t Deck::GetNumOfCards() const
     }
 
     return total;
+}
+
+std::size_t Deck::GetRequiredSize() const
+{
+    std::optional<int> required;
+
+    for (const auto& [id, count] : m_cards)
+    {
+        const auto& tags = Cards::FindCardByID(id)->gameTags;
+        const auto it = tags.find(GameTag::DECK_RULE_MOD_DECK_SIZE);
+
+        if (it == tags.end())
+        {
+            continue;
+        }
+
+        if (it->second <= 0)
+        {
+            throw std::invalid_argument("Invalid deck size modifier: " + id);
+        }
+
+        if (required && *required != it->second)
+        {
+            throw std::invalid_argument("Conflicting deck size modifiers: " +
+                                        id);
+        }
+
+        required = it->second;
+    }
+
+    return required.value_or(START_DECK_SIZE);
 }
 
 std::size_t Deck::GetUniqueNumOfCards() const

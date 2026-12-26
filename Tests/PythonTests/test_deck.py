@@ -14,6 +14,7 @@ def test_constructors():
 
     assert deck1.deck_class() == pyRosetta.CardClass.INVALID
     assert deck1.num_of_cards() == 0
+    assert deck1.required_size() == 30
 
     deck2 = pyRosetta.Deck(pyRosetta.FormatType.STANDARD, pyRosetta.CardClass.MAGE)
 
@@ -47,6 +48,22 @@ def test_card_control():
     assert deck.unique_num_of_cards() == 0
     assert deck.delete_card(mage_cards[0].id, 1) is False
     assert deck.delete_card(druid_cards[0].id, 1) is False
+
+
+def test_deck_size_tags():
+    tag = pyRosetta.GameTag.DECK_RULE_MOD_DECK_SIZE
+    tagged = pyRosetta.Cards.find_card_by_game_tag([tag])
+    assert {c.id: c.game_tags[tag] for c in tagged} == {
+        "BOT_914": 1, "DAL_800": 1, "REV_018": 40,
+    }
+
+    deck = pyRosetta.Deck(pyRosetta.FormatType.WILD, pyRosetta.CardClass.MAGE)
+    assert deck.add_card("BOT_914", 1)
+    assert deck.add_card("DAL_800", 1)
+    assert deck.required_size() == 1
+    assert deck.add_card("REV_018", 1)
+    assert deck.delete_card("REV_018", 1)
+    assert deck.required_size() == 1
 
 
 def test_num_card_in_deck():

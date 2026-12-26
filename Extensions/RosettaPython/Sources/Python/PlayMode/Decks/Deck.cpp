@@ -33,6 +33,9 @@ void AddDeck(pybind11::module& m)
              R"pbdoc(Returns the card class of deck.)pbdoc")
         .def("num_of_cards", &Deck::GetNumOfCards,
              "Return the sum of the current copy counts, including drafts.")
+        .def("required_size", &Deck::GetRequiredSize,
+             "Return the size set by DECK_RULE_MOD_DECK_SIZE, defaulting to "
+             "30. Invalid or conflicting tags raise ValueError.")
         .def("unique_num_of_cards", &Deck::GetUniqueNumOfCards,
              R"pbdoc(Returns the unique number of cards in deck.)pbdoc")
         .def("num_card_in_deck", &Deck::GetNumCardInDeck,
