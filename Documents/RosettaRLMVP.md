@@ -94,9 +94,11 @@ A completed report and a zero process exit status are both required. Interrupted
 
 ```bash
 build/rl-python/bin/UnitTests \
-  --test-case='[PlayerAction]*,[PolicyActions]*,[Observation]*,[SchemaGolden]*,[ReplayGame]*,[Determinization]*,[BatchedEvaluator]*,[PUCTSearch]*,[InformationSetSearch]*,[SelfPlaySample]*,[SelfPlayReplay]*,[SelfPlayEpisode]*,[Arena]*'
+  --test-case='[Deck]*,[DeckManifest]*,[DeckString]*,[PlayerAction]*,[PolicyActions]*,[Observation]*,[SchemaGolden]*,[ReplayGame]*,[Determinization]*,[BatchedEvaluator]*,[PUCTSearch]*,[InformationSetSearch]*,[SelfPlaySample]*,[SelfPlayReplay]*,[SelfPlayEpisode]*,[Arena]*'
 python -m pytest -q Tests/PythonTests/test_player_action.py \
-  Tests/PythonTests/test_self_play_sample.py Tests/PythonTests/test_self_play_replay.py
+  Tests/PythonTests/test_self_play_sample.py Tests/PythonTests/test_self_play_replay.py \
+  Tests/PythonTests/test_deck.py Tests/PythonTests/test_deck_manifest.py \
+  Tests/PythonTests/test_deck_code.py
 ctest --test-dir build/rl-python -C Release -L '^rl$' --no-tests=error --output-on-failure
 ```
 
