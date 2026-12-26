@@ -16,7 +16,11 @@ void AddDeckCode(pybind11::module& m)
     pybind11::class_<DeckCode>(m, "DeckCode")
         .def_static(
             "decode", &DeckCode::Decode,
-            R"pbdoc(Decodes a deck code and returns the deck that contains some cards.
+            R"pbdoc(Import one collectible starting hero or a Whizbang or Zayle preset.
+            Invalid heroes, out-of-range integers, groups exceeding the remaining
+            MAX_EDITABLE_DECK_SIZE capacity and invalid additions raise RuntimeError.
+            Incomplete imports are allowed. Use deck.validate_construction()
+            to check the complete list against the pinned card data.
 
             Parameters
             ----------
