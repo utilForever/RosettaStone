@@ -40,7 +40,12 @@ def test_card_control():
 
     assert deck.card(0)[1] == 2
     assert deck.delete_card(mage_cards[0].id, 1) is True
-    assert deck.delete_card(mage_cards[0].id, 4) is False
+    assert deck.card(0)[1] == 1
+    assert deck.num_of_cards() == 1
+    assert deck.delete_card(mage_cards[0].id, 4) is True
+    assert deck.num_of_cards() == 0
+    assert deck.unique_num_of_cards() == 0
+    assert deck.delete_card(mage_cards[0].id, 1) is False
     assert deck.delete_card(druid_cards[0].id, 1) is False
 
 

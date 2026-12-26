@@ -29,7 +29,14 @@ CardClass Deck::GetClass() const
 
 std::size_t Deck::GetNumOfCards() const
 {
-    return m_numOfCards;
+    std::size_t total = 0;
+
+    for (const auto& entry : m_cards)
+    {
+        total += entry.second;
+    }
+
+    return total;
 }
 
 std::size_t Deck::GetUniqueNumOfCards() const
@@ -107,13 +114,16 @@ bool Deck::AddCard(std::string cardID, std::size_t numCardToAdd)
         m_cards.emplace_back(std::make_pair(cardID, numCardToAdd));
     }
 
-    m_numOfCards += numCardToAdd;
-
     return true;
 }
 
 bool Deck::DeleteCard(std::string cardID, std::size_t numCardToDelete)
 {
+    if (numCardToDelete == 0)
+    {
+        return false;
+    }
+
     const auto cardIter = std::find_if(
         m_cards.begin(), m_cards.end(),
         [&cardID](const std::pair<std::string, std::size_t>& elem) {
@@ -124,13 +134,10 @@ bool Deck::DeleteCard(std::string cardID, std::size_t numCardToDelete)
     if (cardIter != m_cards.end())
     {
         // Remove a given number of cards from deck
-        (*cardIter).second = std::min((*cardIter).second - numCardToDelete,
-                                      static_cast<std::size_t>(0u));
-        m_numOfCards = std::min(m_numOfCards - numCardToDelete,
-                                static_cast<std::size_t>(0u));
+        cardIter->second -= std::min(cardIter->second, numCardToDelete);
 
-        // If the number of cards is less than 0, remove card from deck
-        if ((*cardIter).second <= 0)
+        // Remove the entry only when its last copy has been deleted.
+        if (cardIter->second == 0)
         {
             m_cards.erase(cardIter);
         }
@@ -144,7 +151,7 @@ bool Deck::DeleteCard(std::string cardID, std::size_t numCardToDelete)
 std::vector<std::string> Deck::GetCardIDs() const
 {
     std::vector<std::string> ret;
-    ret.reserve(m_numOfCards);
+    ret.reserve(GetNumOfCards());
 
     for (const auto& card : m_cards)
     {

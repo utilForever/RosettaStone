@@ -47,8 +47,12 @@ TEST_CASE("[Deck] - CardControl")
 
     CHECK_EQ(deck.GetCard(0).second, 2u);
     CHECK(deck.DeleteCard(mageCards.at(0)->id, 1));
-    // CHECK_EQ(deck.GetCard(0).second, 1u);
-    CHECK_FALSE(deck.DeleteCard(mageCards.at(0)->id, 4));
+    CHECK_EQ(deck.GetCard(0).second, 1u);
+    CHECK_EQ(deck.GetNumOfCards(), 1u);
+    CHECK(deck.DeleteCard(mageCards.at(0)->id, 4));
+    CHECK_EQ(deck.GetNumOfCards(), 0u);
+    CHECK_EQ(deck.GetUniqueNumOfCards(), 0u);
+    CHECK_FALSE(deck.DeleteCard(mageCards.at(0)->id, 1));
     CHECK_FALSE(deck.DeleteCard(druidCards.at(0)->id, 1));
 }
 

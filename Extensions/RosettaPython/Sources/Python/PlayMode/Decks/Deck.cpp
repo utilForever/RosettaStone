@@ -32,7 +32,7 @@ void AddDeck(pybind11::module& m)
         .def("deck_class", &Deck::GetClass,
              R"pbdoc(Returns the card class of deck.)pbdoc")
         .def("num_of_cards", &Deck::GetNumOfCards,
-             R"pbdoc(Returns the number of cards in deck.)pbdoc")
+             "Return the sum of the current copy counts, including drafts.")
         .def("unique_num_of_cards", &Deck::GetUniqueNumOfCards,
              R"pbdoc(Returns the unique number of cards in deck.)pbdoc")
         .def("num_card_in_deck", &Deck::GetNumCardInDeck,
@@ -68,6 +68,7 @@ void AddDeck(pybind11::module& m)
             R"pbdoc(Delete card(s) from deck with given card_id and num_card_to_delete.
 
             true if card(s) is deleted from deck successfully, and false otherwise.
+            Deletes up to the available count; zero or missing cards return false.
 
             Parameters
             ----------

@@ -40,8 +40,7 @@ class Deck
     //! \return The card class of deck.
     CardClass GetClass() const;
 
-    //! Returns the number of cards in deck.
-    //! \return The number of cards in deck.
+    //! Returns the sum of the current copy counts, including draft decks.
     std::size_t GetNumOfCards() const;
 
     //! Returns the unique number of cards in deck.
@@ -70,6 +69,7 @@ class Deck
     bool AddCard(std::string cardID, std::size_t numCardToAdd);
 
     //! Delete card(s) from deck with given \p cardID and \p numCardToDelete.
+    //! Deletes up to the available count. Zero or missing cards return false.
     //! \param cardID The ID of the card to delete from deck.
     //! \param numCardToDelete The number of card to delete from deck.
     //! \return true if card(s) is deleted from deck successfully, and false
@@ -84,7 +84,6 @@ class Deck
     FormatType m_formatType = FormatType::UNKNOWN;
     CardClass m_class = CardClass::INVALID;
 
-    std::size_t m_numOfCards = 0;
     std::vector<std::pair<std::string, std::size_t>> m_cards;
 };
 }  // namespace RosettaStone::PlayMode
