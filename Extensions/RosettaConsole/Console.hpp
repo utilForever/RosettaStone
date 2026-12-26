@@ -20,7 +20,7 @@ class Console
  public:
     enum class Mode
     {
-        STANDARD,
+        STANDARD = 1,
         WILD,
         BATTLEGROUNDS,
     };

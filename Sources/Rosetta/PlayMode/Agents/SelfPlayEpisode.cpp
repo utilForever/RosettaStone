@@ -2,7 +2,7 @@
 
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 
-#include <Rosetta/PlayMode/Cards/Cards.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 #include <Rosetta/PlayMode/Zones/DeckZone.hpp>
 
 #include <cmath>
@@ -21,32 +21,20 @@ GameConfig FixedDeckMirrorConfig(PlayerType startPlayer)
             "Self-play requires a concrete starting seat");
     }
 
-    Cards::GetInstance();
+    const auto& manifest = GetSupportedDeckManifest("fixed_deck_mirror_v1");
+    manifest.Validate();
+
+    const auto& deck = manifest.deck;
 
     GameConfig config;
-    config.formatType = FormatType::WILD;
+    config.formatType = deck.GetFormatType();
     config.startPlayer = startPlayer;
-    config.player1Class = CardClass::MAGE;
-    config.player2Class = CardClass::MAGE;
+    config.player1Class = deck.GetClass();
+    config.player2Class = deck.GetClass();
     config.skipMulligan = true;
     config.doShuffle = true;
     config.doFillDecks = false;
-
-    // No generated cards, extra draws, hand/deck changes or random effects.
-    constexpr std::array ids{ "CS2_168", "CS2_171", "CS2_172", "CS2_120",
-                              "CS2_173", "CS2_125", "CS2_118", "CS2_182",
-                              "CS2_179", "CS2_119", "CS2_200", "CS2_201",
-                              "CS2_131", "CS2_029", "CS2_032" };
-
-    static_assert(ids.size() * 2 == START_DECK_SIZE);
-
-    for (std::size_t i = 0; i < ids.size(); ++i)
-    {
-        auto* card = Cards::FindCardByID(ids[i]);
-        config.player1Deck[2 * i] = card;
-        config.player1Deck[2 * i + 1] = card;
-    }
-
+    config.player1Deck = GameConfig::MakeStartingDeck(deck);
     config.player2Deck = config.player1Deck;
     return config;
 }

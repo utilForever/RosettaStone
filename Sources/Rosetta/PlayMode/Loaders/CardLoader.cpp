@@ -136,6 +136,16 @@ void CardLoader::Load(std::vector<Card*>& cards)
             gameTags.emplace(gameTag, 1);
         }
 
+        // The pinned HearthstoneJSON omits CardDefs' numeric deck size tag.
+        if (dbfID == 79767)  // Prince Renathal
+        {
+            gameTags[GameTag::DECK_RULE_MOD_DECK_SIZE] = 40;
+        }
+        else if (dbfID == 50477 || dbfID == 56047)  // Whizbang and Zayle
+        {
+            gameTags[GameTag::DECK_RULE_MOD_DECK_SIZE] = 1;
+        }
+
         // NOTE: Skyvateer (YOD_016), Cowardly Grunt (SW_021),
         //       Sesselie of the Fae Court (REV_319)
         //       doesn't have GameTag::DEATHRATTLE

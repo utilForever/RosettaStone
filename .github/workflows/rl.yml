@@ -62,13 +62,15 @@ jobs:
       - name: Run Unit Test
         run: |
           build/rl-python/bin/UnitTests \
-            --test-case='[PlayerAction]*,[PolicyActions]*,[Observation]*,[SchemaGolden]*,[ReplayGame]*,[Determinization]*,[BatchedEvaluator]*,[PUCTSearch]*,[InformationSetSearch]*,[SelfPlaySample]*,[SelfPlayReplay]*,[SelfPlayEpisode]*,[Arena]*'
+            --test-case='[Deck]*,[DeckManifest]*,[DeckString]*,[PlayerAction]*,[PolicyActions]*,[Observation]*,[SchemaGolden]*,[ReplayGame]*,[Determinization]*,[BatchedEvaluator]*,[PUCTSearch]*,[InformationSetSearch]*,[SelfPlaySample]*,[SelfPlayReplay]*,[SelfPlayEpisode]*,[Arena]*'
       - name: Run Python Test
         env:
           PYTHONPATH: ${{ github.workspace }}/build/rl-python/lib
         run: |
           python -m pytest -q -ra Tests/PythonTests/test_player_action.py \
-            Tests/PythonTests/test_self_play_sample.py Tests/PythonTests/test_self_play_replay.py
+            Tests/PythonTests/test_self_play_sample.py Tests/PythonTests/test_self_play_replay.py \
+            Tests/PythonTests/test_deck.py Tests/PythonTests/test_deck_manifest.py \
+            Tests/PythonTests/test_deck_code.py
       - name: Run RL Regression Tests
         run: |
           ctest --test-dir build/rl-python -C Release -L '^rl$' \

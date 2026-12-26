@@ -52,7 +52,16 @@ int main(int argc, char* argv[])
     }
 
     Console console{ static_cast<Console::Mode>(mode) };
-    console.ProcessGame();
+
+    try
+    {
+        console.ProcessGame();
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
 
     return EXIT_SUCCESS;
 }

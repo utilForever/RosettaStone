@@ -55,23 +55,12 @@ void Console::InputDeckCodes()
     PlayMode::Deck deck1 = PlayMode::DeckCode::Decode(deckCode1);
     PlayMode::Deck deck2 = PlayMode::DeckCode::Decode(deckCode2);
 
-    if (m_mode == Mode::STANDARD)
+    const auto format = m_mode == Mode::STANDARD ? FormatType::STANDARD
+                                                 : FormatType::WILD;
+
+    if (deck1.GetFormatType() != format || deck2.GetFormatType() != format)
     {
-        if (deck1.GetFormatType() != FormatType::STANDARD ||
-            deck2.GetFormatType() != FormatType::STANDARD)
-        {
-            throw std::runtime_error(
-                "The game mode and the deck's format type aren't match.");
-        }
-    }
-    else
-    {
-        if (deck1.GetFormatType() != FormatType::WILD ||
-            deck2.GetFormatType() != FormatType::WILD)
-        {
-            throw std::runtime_error(
-                "The game mode and the deck's format type aren't match.");
-        }
+        throw std::invalid_argument("Deck format does not match the game mode");
     }
 
     PlayStandardOrWild(std::move(deck1), std::move(deck2));
@@ -80,10 +69,11 @@ void Console::InputDeckCodes()
 void Console::PlayStandardOrWild(PlayMode::Deck&& deck1, PlayMode::Deck&& deck2)
 {
     PlayMode::GameConfig gameConfig;
+    gameConfig.formatType = deck1.GetFormatType();
     gameConfig.player1Class = deck1.GetClass();
-    gameConfig.player1Deck = deck1.GetCards();
+    gameConfig.player1Deck = PlayMode::GameConfig::MakeStartingDeck(deck1);
     gameConfig.player2Class = deck2.GetClass();
-    gameConfig.player2Deck = deck2.GetCards();
+    gameConfig.player2Deck = PlayMode::GameConfig::MakeStartingDeck(deck2);
     gameConfig.autoRun = true;
     gameConfig.skipMulligan = false;
     gameConfig.startPlayer = PlayMode::PlayerType::RANDOM;

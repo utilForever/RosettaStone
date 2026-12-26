@@ -12,14 +12,15 @@
 #include <Rosetta/PlayMode/Cards/Card.hpp>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace RosettaStone::PlayMode
 {
 //!
 //! \brief Deck class.
 //!
-//! This class stores deck information that contains exactly 30 cards.
-//! This information imports/exports from/to json file.
+//! Editable constructed deck. Call ValidateConstruction() after editing.
 //!
 class Deck
 {
@@ -40,29 +41,39 @@ class Deck
     //! \return The card class of deck.
     CardClass GetClass() const;
 
-    //! Returns the number of cards in deck.
-    //! \return The number of cards in deck.
+    //! Returns the sum of the current copy counts, including draft decks.
     std::size_t GetNumOfCards() const;
+
+    //! Returns the required size set by DECK_RULE_MOD_DECK_SIZE, or 30.
+    //! Invalid or conflicting values throw std::invalid_argument.
+    std::size_t GetRequiredSize() const;
+
+    //! Checks class, format, card eligibility, copy limits and exact size.
+    //! Wild accepts Core cards. Reprints share the original's copy limit.
+    //! Throws std::invalid_argument on failure. Independent of RL support.
+    void ValidateConstruction() const;
 
     //! Returns the unique number of cards in deck.
     //! \return The unique number of cards in deck.
     std::size_t GetUniqueNumOfCards() const;
 
-    //! Returns the number of cards in deck that matches \p cardID.
+    //! Counts copies of the exact \p cardID, keeping printings separate.
     //! \param cardID The ID of the card.
     //! \return The number of cards in deck that matches \p cardID.
-    std::size_t GetNumCardInDeck(std::string cardID);
+    std::size_t GetNumCardInDeck(std::string cardID) const;
 
     //! Returns card ID and the number of card at \p idx in deck.
     //! \param idx Index of cards in deck.
     //! \return card ID and the number of card at \p idx in deck.
     std::pair<std::string, std::size_t> GetCard(std::size_t idx) const;
 
-    //! Creates a deck from a list of pointers to cards to play game.
-    //! \return A deck from a list of pointers to cards.
-    std::array<Card*, START_DECK_SIZE> GetCards() const;
+    //! Returns one borrowed card pointer per copy, in GetCardIDs() order.
+    //! Incomplete lists are returned as edited, without padding or validation.
+    std::vector<Card*> GetCards() const;
 
     //! Add card(s) to deck with given \p cardID and \p numCardToAdd.
+    //! Rejects unknown IDs, zero counts, class/copy-limit violations and
+    //! additions beyond 40 cards without changing the deck.
     //! \param cardID The ID of the card to add to deck.
     //! \param numCardToAdd The number of card to add to deck.
     //! \return true if card(s) is added to deck successfully, and false
@@ -70,6 +81,7 @@ class Deck
     bool AddCard(std::string cardID, std::size_t numCardToAdd);
 
     //! Delete card(s) from deck with given \p cardID and \p numCardToDelete.
+    //! Deletes up to the available count. Zero or missing cards return false.
     //! \param cardID The ID of the card to delete from deck.
     //! \param numCardToDelete The number of card to delete from deck.
     //! \return true if card(s) is deleted from deck successfully, and false
@@ -81,10 +93,11 @@ class Deck
     std::vector<std::string> GetCardIDs() const;
 
  private:
+    bool CanInclude(const Card& card, std::size_t count) const;
+
     FormatType m_formatType = FormatType::UNKNOWN;
     CardClass m_class = CardClass::INVALID;
 
-    std::size_t m_numOfCards = 0;
     std::vector<std::pair<std::string, std::size_t>> m_cards;
 };
 }  // namespace RosettaStone::PlayMode
