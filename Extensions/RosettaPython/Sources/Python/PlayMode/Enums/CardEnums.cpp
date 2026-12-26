@@ -119,7 +119,8 @@ void AddCardEnums(pybind11::module& m)
         R"pbdoc(An enumerator for identifying the format type of the card.)pbdoc")
         .value("UNKNOWN", FormatType::UNKNOWN)
         .value("WILD", FormatType::WILD)
-        .value("STANDARD", FormatType::STANDARD);
+        .value("STANDARD", FormatType::STANDARD)
+        .value("CLASSIC", FormatType::CLASSIC);
 
     pybind11::enum_<PlayState>(
         m, "PlayState",

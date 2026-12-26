@@ -21,6 +21,7 @@ void AddConstants(pybind11::module& m)
     m.attr("NUM_PLAY_MODE_CARDS") = pybind11::int_(NUM_PLAY_MODE_CARDS);
     m.attr("NUM_PLAYER_CLASS") = pybind11::int_(NUM_PLAYER_CLASS);
     m.attr("START_DECK_SIZE") = pybind11::int_(START_DECK_SIZE);
+    m.attr("MAX_EDITABLE_DECK_SIZE") = pybind11::int_(MAX_EDITABLE_DECK_SIZE);
     m.attr("MAX_DECK_SIZE") = pybind11::int_(MAX_DECK_SIZE);
     m.attr("MAX_FIELD_SIZE") = pybind11::int_(MAX_FIELD_SIZE);
     m.attr("NUM_DRAW_CARDS_AT_START_FIRST") =

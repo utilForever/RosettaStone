@@ -81,9 +81,9 @@ void Console::PlayStandardOrWild(PlayMode::Deck&& deck1, PlayMode::Deck&& deck2)
 {
     PlayMode::GameConfig gameConfig;
     gameConfig.player1Class = deck1.GetClass();
-    gameConfig.player1Deck = deck1.GetCards();
+    gameConfig.player1Deck = PlayMode::GameConfig::MakeStartingDeck(deck1);
     gameConfig.player2Class = deck2.GetClass();
-    gameConfig.player2Deck = deck2.GetCards();
+    gameConfig.player2Deck = PlayMode::GameConfig::MakeStartingDeck(deck2);
     gameConfig.autoRun = true;
     gameConfig.skipMulligan = false;
     gameConfig.startPlayer = PlayMode::PlayerType::RANDOM;

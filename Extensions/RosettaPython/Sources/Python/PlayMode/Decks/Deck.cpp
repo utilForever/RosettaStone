@@ -17,7 +17,7 @@ void AddDeck(pybind11::module& m)
 {
     pybind11::class_<Deck>(
         m, "Deck",
-        R"pbdoc(This class stores deck information that contains exactly 30 cards.)pbdoc")
+        R"pbdoc(Editable constructed deck. Call validate_construction() after editing.)pbdoc")
         .def(pybind11::init<>(), R"pbdoc(Default constructor.)pbdoc")
         .def(pybind11::init<FormatType, CardClass>(),
              R"pbdoc(Constructs deck with given format_type and deck_class.
@@ -36,10 +36,13 @@ void AddDeck(pybind11::module& m)
         .def("required_size", &Deck::GetRequiredSize,
              "Return the size set by DECK_RULE_MOD_DECK_SIZE, defaulting to "
              "30. Invalid or conflicting tags raise ValueError.")
+        .def("validate_construction", &Deck::ValidateConstruction,
+             "Check class, format, card eligibility, copy limits and exact "
+             "size. Wild allows Core cards. Raise ValueError on failure.")
         .def("unique_num_of_cards", &Deck::GetUniqueNumOfCards,
              R"pbdoc(Returns the unique number of cards in deck.)pbdoc")
         .def("num_card_in_deck", &Deck::GetNumCardInDeck,
-             R"pbdoc(Returns the number of cards in deck that matches card_id.
+             R"pbdoc(Count copies of this exact ID, keeping printings separate.
 
              Parameters
              ----------
@@ -54,18 +57,22 @@ void AddDeck(pybind11::module& m)
              pybind11::arg("idx"))
         .def(
             "cards", &Deck::GetCards,
-            R"pbdoc(Creates a deck from a list of pointers to cards to play game.)pbdoc")
-        .def(
-            "add_card", &Deck::AddCard,
-            R"pbdoc(Add card(s) to deck with given card_id and num_card_to_add.
+            R"pbdoc(Return a list of shared Card objects, one per copy in card_ids()
+            order. Incomplete decks are returned without padding or validation.)pbdoc",
+            pybind11::return_value_policy::reference)
+        .def("add_card", &Deck::AddCard,
+             R"pbdoc(Add card(s) to deck with given card_id and num_card_to_add.
 
             true if card(s) is added to deck successfully, and false otherwise.
+            Rejects zero counts, unknown IDs, class/copy violations and totals
+            above 40. In Wild, Core reprints share the original's copy limit.
+            Deck size modifiers can be added last.
 
             Parameters
             ----------
             card_id : The ID of the card to add to deck.
             num_card_to_add : The number of card to add to deck.)pbdoc",
-            pybind11::arg("card_id"), pybind11::arg("num_cards_to_add"))
+             pybind11::arg("card_id"), pybind11::arg("num_cards_to_add"))
         .def(
             "delete_card", &Deck::DeleteCard,
             R"pbdoc(Delete card(s) from deck with given card_id and num_card_to_delete.

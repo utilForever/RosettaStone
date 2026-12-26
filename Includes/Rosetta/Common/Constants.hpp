@@ -88,6 +88,9 @@ constexpr int NUM_PLAYER_CLASS = 10;
 //! The number of cards that can be stored in the deck at game start.
 constexpr int START_DECK_SIZE = 30;
 
+//! Editing and import capacity, allowing a size modifier to be added last.
+constexpr int MAX_EDITABLE_DECK_SIZE = 40;
+
 //! The maximum number of cards that can be stored in the deck during game.
 constexpr int MAX_DECK_SIZE = 60;
 

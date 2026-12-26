@@ -8,9 +8,12 @@
 
 #include <Rosetta/Common/Constants.hpp>
 #include <Rosetta/PlayMode/Cards/Card.hpp>
+#include <Rosetta/PlayMode/Decks/Deck.hpp>
 #include <Rosetta/PlayMode/Models/Player.hpp>
 
+#include <algorithm>
 #include <array>
+#include <stdexcept>
 
 namespace RosettaStone::PlayMode
 {
@@ -29,6 +32,25 @@ struct GameConfig
             player1Deck[i] = nullptr;
             player2Deck[i] = nullptr;
         }
+    }
+
+    //! Validates a constructed list before copying it into the simulator.
+    //! Throws std::invalid_argument if the starting size is unsupported.
+    static std::array<Card*, START_DECK_SIZE> MakeStartingDeck(const Deck& deck)
+    {
+        deck.ValidateConstruction();
+
+        const auto cards = deck.GetCards();
+        std::array<Card*, START_DECK_SIZE> result{};
+
+        if (cards.size() != result.size())
+        {
+            throw std::invalid_argument("Unsupported simulation deck size: " +
+                                        std::to_string(cards.size()));
+        }
+
+        std::ranges::copy(cards, result.begin());
+        return result;
     }
 
     FormatType formatType = FormatType::STANDARD;
