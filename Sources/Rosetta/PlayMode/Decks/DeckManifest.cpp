@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Chris Ohk
 
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
+#include <Rosetta/PlayMode/Cards/Cards.hpp>
+#include <Rosetta/PlayMode/Triggers/MultiTrigger.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -11,6 +13,39 @@
 
 namespace RosettaStone::PlayMode
 {
+void ValidateFixedDeckCard(Card& card)
+{
+    if (card.id.empty() || card.dbfID <= 0 ||
+        Cards::FindCardByDbfID(card.dbfID) != &card)
+    {
+        throw std::invalid_argument("Fixed decks require known card metadata");
+    }
+
+    const auto type = card.GetCardType();
+    const auto* trigger = card.power.GetTrigger();
+    const auto tagValue = [&card](GameTag tag) {
+        const auto it = card.gameTags.find(tag);
+        return it == card.gameTags.end() ? 0 : it->second;
+    };
+
+    if (!card.IsCollectible() ||
+        (type != CardType::MINION && type != CardType::SPELL &&
+         type != CardType::WEAPON) ||
+        card.IsUntouchable() || tagValue(GameTag::REBORN) != 0 ||
+        tagValue(GameTag::DORMANT) == 1 ||
+        (type == CardType::MINION &&
+         tagValue(GameTag::SPELLPOWER_NATURE) != 0) ||
+        card.IsSecret() || card.IsQuest() ||
+        card.HasGameTag(GameTag::SIDEQUEST) ||
+        card.HasGameTag(GameTag::QUESTLINE) || !card.chooseCardIDs.empty() ||
+        !card.power.GetTopdeckTask().empty() ||
+        (trigger && (dynamic_cast<const MultiTrigger*>(trigger) ||
+                     trigger->triggerActivation != TriggerActivation::PLAY)))
+    {
+        throw std::invalid_argument("Unsupported fixed-deck card");
+    }
+}
+
 const std::vector<DeckManifest>& GetSupportedDeckManifests()
 {
     // Reviewed for observation/policy v1 and ordinary-draw determinization.
@@ -107,6 +142,8 @@ void DeckManifest::Validate() const
         {
             throw std::invalid_argument("Unsupported RL deck card: " + cardID);
         }
+
+        ValidateFixedDeckCard(*Cards::FindCardByID(cardID));
     }
 }
 

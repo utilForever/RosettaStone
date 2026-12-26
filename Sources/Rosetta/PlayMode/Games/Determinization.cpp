@@ -1,10 +1,8 @@
 // Copyright (c) 2026 Chris Ohk
 
 #include <Rosetta/PlayMode/Games/Determinization.hpp>
-
 #include <Rosetta/PlayMode/Actions/PolicyActions.hpp>
-#include <Rosetta/PlayMode/Cards/Cards.hpp>
-#include <Rosetta/PlayMode/Triggers/MultiTrigger.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 #include <Rosetta/PlayMode/Zones/DeckZone.hpp>
 #include <Rosetta/PlayMode/Zones/GraveyardZone.hpp>
 #include <Rosetta/PlayMode/Zones/HandZone.hpp>
@@ -29,31 +27,6 @@ std::array<const Player*, 2> Players(const Game& game)
                                                       : actor->opponent };
 }
 
-void CheckCard(Card* card)
-{
-    if (card->id.empty() || card->dbfID <= 0 ||
-        Cards::FindCardByDbfID(card->dbfID) != card)
-    {
-        throw std::invalid_argument("Fixed decks require known card metadata");
-    }
-
-    const auto type = card->GetCardType();
-    const auto* trigger = card->power.GetTrigger();
-
-    if (!card->IsCollectible() ||
-        (type != CardType::MINION && type != CardType::SPELL &&
-         type != CardType::WEAPON) ||
-        card->IsSecret() || card->IsQuest() ||
-        card->HasGameTag(GameTag::SIDEQUEST) ||
-        card->HasGameTag(GameTag::QUESTLINE) || !card->chooseCardIDs.empty() ||
-        !card->power.GetTopdeckTask().empty() ||
-        (trigger && (dynamic_cast<const MultiTrigger*>(trigger) ||
-                     trigger->triggerActivation != TriggerActivation::PLAY)))
-    {
-        throw std::invalid_argument("Unsupported fixed-deck card");
-    }
-}
-
 Deck SampleDeck(const Deck& deck, const KnownDraws& known,
                 effolkronium::random_static::engine_type& random)
 {
@@ -63,7 +36,7 @@ Deck SampleDeck(const Deck& deck, const KnownDraws& known,
     {
         if (card)
         {
-            CheckCard(card);
+            ValidateFixedDeckCard(*card);
             pool.push_back(card);
         }
     }

@@ -95,7 +95,9 @@ void AddDeck(pybind11::module& m)
         .def_readwrite("deck", &DeckManifest::deck)
         .def("validate", &DeckManifest::Validate,
              "Check ID and deck construction, then RL size, class, format and "
-             "card support. Raise ValueError on failure.")
+             "card support, including the metadata and mechanics required by "
+             "observation v1 and fixed-deck search. Raise ValueError on "
+             "failure.")
         .def("fingerprint", &DeckManifest::Fingerprint,
              "Validate and return an order-independent deck identity.");
 

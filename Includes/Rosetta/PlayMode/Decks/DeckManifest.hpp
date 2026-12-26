@@ -9,6 +9,9 @@
 
 namespace RosettaStone::PlayMode
 {
+//! Checks card metadata and mechanics for observation and fixed-deck search.
+void ValidateFixedDeckCard(Card& card);
+
 //! A named Deck from the reviewed RL card pool.
 struct DeckManifest
 {
@@ -16,7 +19,9 @@ struct DeckManifest
     Deck deck;
 
     //! Checks the ID and Deck::ValidateConstruction(), then requires a
-    //! 30-card deck with a reviewed RL class, format and card pool.
+    //! 30-card deck with a reviewed RL class, format and card pool. Checks
+    //! current card metadata and mechanics against observation v1 and
+    //! fixed-deck search rules.
     //! Throws std::invalid_argument on failure. Revalidate after editing.
     void Validate() const;
 

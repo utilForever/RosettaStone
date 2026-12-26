@@ -94,3 +94,80 @@ def test_invalid_identity(deck_id):
     for operation in [manifest.validate, manifest.fingerprint]:
         with pytest.raises(ValueError, match="Deck ID"):
             operation()
+
+
+def test_manifest_rechecks_shared_card_metadata(monkeypatch):
+    manifest = mage()
+    card = manifest.deck.cards()[0]
+    monkeypatch.setattr(card, "dbf_id", 0)
+    assert manifest.deck.validate_construction() is None
+    for operation in [manifest.validate, manifest.fingerprint]:
+        with pytest.raises(ValueError, match="Fixed decks require known card metadata"):
+            operation()
+
+
+@pytest.mark.parametrize("tag", [
+    pyRosetta.GameTag.SECRET,
+    pyRosetta.GameTag.REBORN,
+    pyRosetta.GameTag.DORMANT,
+    pyRosetta.GameTag.UNTOUCHABLE,
+    pyRosetta.GameTag.SPELLPOWER_NATURE,
+])
+def test_reviewed_card_with_unsupported_mechanic(monkeypatch, tag):
+    manifest = mage()
+    card = manifest.deck.cards()[0]
+    monkeypatch.setattr(card, "game_tags", {**card.game_tags, tag: 0})
+    assert manifest.validate() is None
+    monkeypatch.setattr(card, "game_tags", {**card.game_tags, tag: 1})
+    assert manifest.deck.validate_construction() is None
+    for operation in [manifest.validate, manifest.fingerprint]:
+        with pytest.raises(ValueError, match="Unsupported fixed-deck card"):
+            operation()
+
+
+def test_legal_deck_class_outside_rl_pool():
+    manifest = pyRosetta.DeckManifest()
+    manifest.id = "custom"
+    manifest.deck = pyRosetta.Deck(pyRosetta.FormatType.WILD, pyRosetta.CardClass.WARLOCK)
+    source = pyRosetta.supported_deck_manifest("wild_warrior_minions_v1").deck
+    for card_id in source.card_ids():
+        assert manifest.deck.add_card(card_id, 1)
+    assert manifest.deck.validate_construction() is None
+    for operation in [manifest.validate, manifest.fingerprint]:
+        with pytest.raises(ValueError, match="Unsupported RL deck class/format"):
+            operation()
+
+
+@pytest.mark.parametrize("card_id,count,error", [
+    ("EX1_561", 1, "Unsupported RL deck card: EX1_561"),
+    ("CS2_023", 2, "Unsupported RL deck card: CS2_023"),
+    ("EX1_287", 2, "Unsupported RL deck card: EX1_287"),
+])
+def test_unsupported_cards(card_id, count, error):
+    manifest = mage()
+    assert manifest.deck.delete_card("CS2_168", count)
+    assert manifest.deck.add_card(card_id, count)
+    assert manifest.deck.validate_construction() is None
+    for operation in [manifest.validate, manifest.fingerprint]:
+        with pytest.raises(ValueError, match=error):
+            operation()
+
+
+@pytest.mark.parametrize("code,size", [
+    ("AAEBAb+RAwGtigMAAA==", 1),
+    ("AAEBAf0EAkOX7wQTKVqzAb8B2AGhArsC7gT7BIgF4wXsB54J2QraCvkK9QyWDZcNAA==", 40),
+])
+def test_legal_deck_size_outside_rl_support(code, size):
+    manifest = mage()
+    manifest.deck = pyRosetta.DeckCode.decode(code)
+    assert manifest.deck.validate_construction() is None
+    for operation in [manifest.validate, manifest.fingerprint]:
+        with pytest.raises(ValueError, match=f"Unsupported RL deck size: {size}"):
+            operation()
+
+
+def test_empty_deck():
+    manifest = mage()
+    manifest.deck = pyRosetta.Deck(pyRosetta.FormatType.WILD, pyRosetta.CardClass.MAGE)
+    with pytest.raises(ValueError, match="exactly 30"):
+        manifest.validate()

@@ -4,8 +4,10 @@
 
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
+#include <Rosetta/PlayMode/Utils/DeckCode.hpp>
 
 #include <algorithm>
+#include <utility>
 
 using namespace RosettaStone;
 using namespace PlayMode;
@@ -98,6 +100,109 @@ TEST_CASE("[DeckManifest] - InvalidIdentityOrConstruction")
         error = "exactly 30";
     }
 
+    CHECK_THROWS_WITH_AS(manifest.Validate(), doctest::Contains(error),
+                         std::invalid_argument);
+    CHECK_THROWS_WITH_AS(manifest.Fingerprint(), doctest::Contains(error),
+                         std::invalid_argument);
+}
+
+TEST_CASE("[DeckManifest] - InvalidMetadataRejectedBeforeSearch")
+{
+    const auto& manifest = GetSupportedDeckManifest("fixed_deck_mirror_v1");
+
+    FixedDeckInformationSet information;
+    information.actingPlayer = PlayerType::PLAYER1;
+    information.config = FixedDeckMirrorConfig(information.actingPlayer);
+
+    Random::engine_type random(1129);
+
+    auto* card = information.config.player1Deck.front();
+    const auto original = std::exchange(card->dbfID, 0);
+    const auto error = "Fixed decks require known card metadata";
+
+    CHECK_THROWS_WITH_AS(manifest.Validate(), error, std::invalid_argument);
+    CHECK_THROWS_WITH_AS(manifest.Fingerprint(), error, std::invalid_argument);
+    CHECK_THROWS_WITH_AS(SampleDeterminization(information, random), error,
+                         std::invalid_argument);
+
+    card->dbfID = original;
+
+    CHECK_NOTHROW(manifest.Validate());
+}
+
+TEST_CASE("[DeckManifest] - RejectsCardsUnsupportedByObservation")
+{
+    const auto& manifest = GetSupportedDeckManifest("fixed_deck_mirror_v1");
+
+    auto config = FixedDeckMirrorConfig(PlayerType::PLAYER1);
+    config.doShuffle = false;
+
+    auto* card = config.player1Deck.front();
+    const auto original = card->gameTags;
+
+    for (const auto tag : { GameTag::REBORN, GameTag::DORMANT,
+                            GameTag::UNTOUCHABLE, GameTag::SPELLPOWER_NATURE })
+    {
+        CAPTURE(tag);
+
+        card->gameTags[tag] = 1;
+
+        CHECK_NOTHROW(manifest.deck.ValidateConstruction());
+        CHECK_THROWS_WITH_AS(manifest.Validate(), "Unsupported fixed-deck card",
+                             std::invalid_argument);
+        CHECK_THROWS_AS(EncodeObservation(ReplayGame(config, 1129).GetGame()),
+                        std::invalid_argument);
+
+        card->gameTags = original;
+    }
+
+    CHECK_NOTHROW(manifest.Validate());
+}
+
+TEST_CASE("[DeckManifest] - LegalDecksOutsideRLSupport")
+{
+    auto manifest = GetSupportedDeckManifest("fixed_deck_mirror_v1");
+    std::string error;
+
+    SUBCASE("Unsupported extra draws")
+    {
+        REQUIRE(manifest.deck.DeleteCard("CS2_168", 2));
+        REQUIRE(manifest.deck.AddCard("CS2_023", 2));  // Arcane Intellect
+        error = "Unsupported RL deck card: CS2_023";
+    }
+    SUBCASE("Legal Prince Renathal deck exceeds RL capacity")
+    {
+        manifest.deck = DeckCode::Decode(
+            "AAEBAf0EAkOX7wQTKVqzAb8B2AGhArsC7gT7BIgF4wXsB54J2QraCvkK9QyWDZcNAA"
+            "==");
+        error = "Unsupported RL deck size: 40";
+    }
+    SUBCASE("Preset decks require a deck generator")
+    {
+        manifest.deck = DeckCode::Decode("AAEBAb+RAwGtigMAAA==");
+        error = "Unsupported RL deck size: 1";
+    }
+    SUBCASE("Unsupported secret")
+    {
+        REQUIRE(manifest.deck.DeleteCard("CS2_168", 2));
+        REQUIRE(manifest.deck.AddCard("EX1_287", 2));  // Counterspell
+        error = "Unsupported RL deck card: EX1_287";
+    }
+    SUBCASE("Unsupported hero power")
+    {
+        manifest.deck = Deck(FormatType::WILD, CardClass::WARLOCK);
+
+        for (const auto& cardID :
+             GetSupportedDeckManifest("wild_warrior_minions_v1")
+                 .deck.GetCardIDs())
+        {
+            REQUIRE(manifest.deck.AddCard(cardID, 1));
+        }
+
+        error = "class/format combination";
+    }
+
+    REQUIRE_NOTHROW(manifest.deck.ValidateConstruction());
     CHECK_THROWS_WITH_AS(manifest.Validate(), doctest::Contains(error),
                          std::invalid_argument);
     CHECK_THROWS_WITH_AS(manifest.Fingerprint(), doctest::Contains(error),
