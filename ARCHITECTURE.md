@@ -65,6 +65,46 @@ The play-mode simulator generally processes a game in these phases:
 5. Resolve task chains, enchantments, auras, triggers, zone changes, and damage.
 6. Continue until a hero reaches a losing state.
 
+### Constructed decks
+
+[`Deck`](Includes/Rosetta/PlayMode/Decks/Deck.hpp) owns the class, format and
+per-ID copy counts. `GetNumOfCards()` (Python `num_of_cards()`) sums those
+counts, so the total follows the entries through edits and C++ moves.
+Deck codes must specify one starting hero. The decoder accepts collectible
+`HERO_SKINS` portraits and the Whizbang and Zayle preset heroes. It checks
+each variable-length integer before shifting its bits and bounds each card
+group by the remaining editing capacity (`MAX_EDITABLE_DECK_SIZE`, 40).
+
+After editing or importing a deck code, call
+`deck.ValidateConstruction()` (Python `deck.validate_construction()`) to check
+the list against the repository's card data. `deck.GetRequiredSize()` (Python
+`deck.required_size()`) reads `GameTag::DECK_RULE_MOD_DECK_SIZE`. It defaults
+to 30 and treats matching values as a single requirement. Conflicting or
+nonpositive values are invalid.
+
+Wild decks accept Core cards, including Core-only cards. A `CORE_` reprint
+shares the original card's copy limit. The deck retains both IDs for lookup
+and deletion. This rule leaves the random generation and Discover pools
+unchanged.
+
+The pinned HearthstoneJSON files omit this numeric tag. The PlayMode
+[card loader](Sources/Rosetta/PlayMode/Loaders/CardLoader.cpp) restores the
+[CardDefs values](https://api.hearthstonejson.com/v1/260747/CardDefs.xml)
+for Prince Renathal (40), Whizbang the Wonderful and Zayle, Shadow Cloak
+(1 each). The latter decks register one card and require a separate deck
+generator to play. When updating card data, check these values against
+CardDefs and preserve the numeric tag.
+
+`deck.GetCards()` returns a `std::vector<Card*>` (Python `deck.cards()`
+returns a list) with one database-owned card per copy. Its length is the
+current card count even for drafts. To fill a player's fixed starting
+array, use `GameConfig::MakeStartingDeck(deck)`. It validates construction
+and requires 30 cards before copying. [RL manifests](Documents/RosettaRL.md#supported-deck-manifests)
+also check the reviewed class, format and card pool. Manifest validation
+and fixed-deck search share the same card metadata and mechanic checks.
+These reject active effects that observation v1 cannot encode, including
+Reborn, Dormant, Untouchable and Nature Spell Damage on minions.
+
 ## Core PlayMode Model
 
 PlayMode is centered on a small set of runtime objects:

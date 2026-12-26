@@ -55,9 +55,66 @@ The fixed architecture applies signed `log1p` in float32, converts to the parame
 
 Use `torch::manual_seed` / `torch.manual_seed` before construction. CPU/CUDA moves require input tensors on the model's device. Python `to`, `cpu`, `cuda`, dtype conversions, `train` and `eval` retain the same bound model; `parameters` and `named_parameters` expose its C++ parameters and gradients.
 
+## Supported deck manifests
+
+The core [DeckManifest](../Includes/Rosetta/PlayMode/Decks/DeckManifest.hpp) pairs a lowercase deck `id` (`a-z`, `0-9`, `_`, `-`) with a [Deck](../Includes/Rosetta/PlayMode/Decks/Deck.hpp). The deck owns the class, format and card counts. `GetSupportedDeckManifests()` lists the curated pool. `GetSupportedDeckManifest(id)` looks up a built-in identity and rejects unknown IDs. Base `pyRosetta` exposes copies through `supported_deck_manifests()` and `supported_deck_manifest(id)` without Torch. Editing the returned deck's entries leaves the pool unchanged. The underlying card objects are shared across decks.
+
+| Built-in ID               | Class / format | Composition                                                          | Fingerprint                |
+| ------------------------- | -------------- | -------------------------------------------------------------------- | -------------------------- |
+| `fixed_deck_mirror_v1`    | Mage / Wild    | Original 15 cards, two copies each                                   | `fnv1a64:062677ca83ef7642` |
+| `wild_warrior_minions_v1` | Warrior / Wild | Original 13 neutral minions, plus two Wisps and two Frostwolf Grunts | `fnv1a64:c54e787a7c3eea3a` |
+
+### Construction and RL support
+
+| Check             | C++                           | Python                         | Rules                                                                                                                              |
+| ----------------- | ----------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Current cards     | `deck.GetCards()`             | `deck.cards()`                 | One card per copy in the same order as `card_ids()`, including incomplete lists.                                                   |
+| Current size      | `deck.GetNumOfCards()`        | `deck.num_of_cards()`          | Sum of the current copy counts, even after edits or a C++ move.                                                                    |
+| Required size     | `deck.GetRequiredSize()`      | `deck.required_size()`         | 30 by default. All `DECK_RULE_MOD_DECK_SIZE` tags must agree on a positive total.                                                  |
+| Deck construction | `deck.ValidateConstruction()` | `deck.validate_construction()` | Valid class and format, collectible cards allowed for both, copy limits and exactly the required size.                             |
+| RL support        | `manifest.Validate()`         | `manifest.validate()`          | Valid ID and deck, then 30 cards and a reviewed class, format and [card pool](../Sources/Rosetta/PlayMode/Decks/DeckManifest.cpp). |
+
+Wild decks can include Core-only cards such as Nozdormu the Eternal (`CS3_035`) and Core reprints. For example, one `CS2_029` and one `CORE_CS2_029` fill the two-copy limit for Fireball. `GetNumCardInDeck(id)` / `num_card_in_deck(id)` and deletion use the exact printing ID. RL still requires each exact ID to be in the reviewed pool.
+
+The [card loader](../Sources/Rosetta/PlayMode/Loaders/CardLoader.cpp) restores the numeric size tags missing from the pinned card data. Prince Renathal (`REV_018`) requires 40 cards. Whizbang the Wonderful (`BOT_914`) and Zayle, Shadow Cloak (`DAL_800`) each require a single card. Their deck codes can use the `WHIZBANG` placeholder hero. Matching tags do not stack. Two cards requiring one slot still exceed the one-card limit. Conflicting requirements fail both size lookup and construction validation.
+
+Both validators throw `std::invalid_argument` (Python `ValueError`) on failure. Revalidate after editing. A 30-card deck containing Prince Renathal fails construction because it needs 40 cards. A legal 40-card deck passes construction and fails manifest validation with `Unsupported RL deck size: 40`. The one-card decks also pass construction and fail RL validation.
+
+`Deck::GetCards()` now returns `std::vector<Card*>`. Python `deck.cards()` returns a list of references to the same database cards. Neither API validates, pads or truncates the list. A 29-card draft returns 29 entries, and a 40-card deck returns all 40. For a fixed simulation array, replace `config.player1Deck = deck.GetCards()` with `config.player1Deck = GameConfig::MakeStartingDeck(deck)`. This checks construction and accepts exactly 30 cards before copying. Generating a playable deck from a single card remains unsupported. [#1152](https://github.com/utilForever/RosettaStone/issues/1152) tracks simulation of 40-card decks and the starting Health effect.
+
+The support list covers the engine, observation v1, policy v1 and ordinary-draw information-set search together. It permits vanilla minions, Taunt, Charge, Fireball, Flamestrike, Mage/Warrior default hero powers and the startup Coin. Extra draws, secrets, choices, generation, transformations and unreviewed cards/classes remain rejected. Expanding the pool requires reviewing those layers and their regression tests. Formats follow the repository's pinned card data.
+
+Manifest validation and [fixed-deck search](../Sources/Rosetta/PlayMode/Games/Determinization.cpp) check the same live card metadata. Each card must have a positive DBF ID that resolves to that card in the database. Validation and fingerprinting reject unsupported mechanics before search. These include secrets and effects that [observation v1](../Sources/Rosetta/PlayMode/Games/Observation.cpp) cannot encode. The latter checks reject nonzero `REBORN` or `UNTOUCHABLE`, `DORMANT` equal to 1, and nonzero `SPELLPOWER_NATURE` on minions. These restrictions apply only to RL.
+
+`Fingerprint()` / `fingerprint()` validates the manifest first, then hashes compact JSON `[id,formatType,deckClass,sortedCards]` using numeric enum values and card-ID-sorted `[id,count]` pairs. FNV-1a-64 uses offset `14695981039346656037`, prime `1099511628211`, unsigned 64-bit wraparound and 16 lowercase hexadecimal digits after `fnv1a64:`. The fingerprint identifies the manifest. Keep separate hashes for card data and engine versions. Reordering entries preserves the fingerprint, but seeded shuffles depend on the insertion order returned by `Deck::GetCards()`.
+
+```python
+import pyRosetta
+
+manifest = pyRosetta.supported_deck_manifest("fixed_deck_mirror_v1")
+deck = manifest.deck
+assert len(deck.cards()) == deck.num_of_cards() == deck.required_size() == 30
+deck.validate_construction()  # Standalone check, also run by manifest.validate()
+manifest.validate()
+print(manifest.fingerprint())
+
+preset = pyRosetta.DeckCode.decode("AAEBAb+RAwGtigMAAA==")
+preset.validate_construction()
+assert preset.required_size() == 1
+assert [card.id for card in preset.cards()] == ["BOT_914"]
+```
+
+The editor and decoder share a 40-card capacity (`MAX_EDITABLE_DECK_SIZE` in C++, `pyRosetta.MAX_EDITABLE_DECK_SIZE` in Python) so the size modifier can be added last. `AddCard` / `add_card` rejects unknown IDs, zero counts, class or copy-limit violations and totals above 40 without changing the deck. Repeated additions update the count. `DeleteCard` / `delete_card` removes up to the available count and returns false for zero or missing cards. Removing the last size modifier leaves the other cards intact and restores the 30-card requirement.
+
+`DeckCode::Decode` / `DeckCode.decode` requires one starting hero. It accepts collectible `HERO_SKINS` portraits, including default heroes, and the two preset heroes `BOT_914h` and `DAL_800h`. Adventure bosses and playable hero cards such as Frost Lich Jaina raise `Invalid hero` even though their type is `HERO`.
+
+The decoder rejects truncated variable-length integers and values outside the nonnegative C++ `int` range. Each card group must fit in the remaining capacity. For example, after one single card, at most 19 pairs can follow. The decoder checks explicit copy counts as it reads them and checks the final list for excess cards and conflicting size modifiers. Incomplete lists are allowed. Invalid imports raise `std::runtime_error` (Python `RuntimeError`).
+
+The console checks each deck through `GameConfig::MakeStartingDeck()`. Self-play and arena still use the original mirror. Selecting separate manifests for each seat belongs to [#1130](https://github.com/utilForever/RosettaStone/issues/1130).
+
 ## Fixed-deck self-play episodes
 
-[FixedDeckMirrorConfig and RunSelfPlayEpisode](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) run a Wild Mage mirror: two copies of each of the 15 cards in the [fixture definition](../Sources/Rosetta/PlayMode/Agents/SelfPlayEpisode.cpp). Both seats keep every opening card; the second seat receives the Coin. The fixture uses deterministic effects and ordinary turn-start draws, with no secrets, choices, generated cards, extra draws or hand/deck transformations. Changing decks requires reviewing draw tracking, [observation limitations](ObservationSchema.md) and determinization first.
+[FixedDeckMirrorConfig and RunSelfPlayEpisode](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) run a Wild Mage mirror using the validated `fixed_deck_mirror_v1` [manifest](../Sources/Rosetta/PlayMode/Decks/DeckManifest.cpp): two copies of each of the original 15 cards. Both seats keep every opening card; the second seat receives the Coin. The fixture uses deterministic effects and ordinary turn-start draws, with no secrets, choices, generated cards, extra draws or hand/deck transformations. Changing decks requires reviewing draw tracking, [observation limitations](ObservationSchema.md) and determinization first.
 
 Each `MAIN_ACTION` decision runs fresh information-set PUCT using only the actor's remembered draws and public history. Neither the opponent's private cards nor either remaining deck order enters search. Search, root noise and action sampling have separate random streams; the ambient game RNG is preserved.
 
