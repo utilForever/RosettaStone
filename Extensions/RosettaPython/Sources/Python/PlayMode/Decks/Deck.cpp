@@ -6,6 +6,7 @@
 
 #include <Python/PlayMode/Decks/Deck.hpp>
 #include <Rosetta/PlayMode/Decks/Deck.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -87,4 +88,19 @@ void AddDeck(pybind11::module& m)
             pybind11::arg("card_id"), pybind11::arg("num_card_to_delete"))
         .def("card_ids", &Deck::GetCardIDs,
              R"pbdoc(Returns a list of card IDs.)pbdoc");
+
+    pybind11::class_<DeckManifest>(m, "DeckManifest")
+        .def(pybind11::init<>())
+        .def_readwrite("id", &DeckManifest::id)
+        .def_readwrite("deck", &DeckManifest::deck)
+        .def("validate", &DeckManifest::Validate,
+             "Check ID and deck construction, then RL size, class, format and "
+             "card support. Raise ValueError on failure.")
+        .def("fingerprint", &DeckManifest::Fingerprint,
+             "Validate and return an order-independent deck identity.");
+
+    m.def("supported_deck_manifests", &GetSupportedDeckManifests,
+          pybind11::return_value_policy::copy);
+    m.def("supported_deck_manifest", &GetSupportedDeckManifest,
+          pybind11::arg("id"), pybind11::return_value_policy::copy);
 }
