@@ -13,29 +13,6 @@
 using namespace RosettaStone;
 using namespace PlayMode;
 
-using CardListCasterBase =
-    pybind11::detail::list_caster<std::vector<Card*>, Card*>;
-
-namespace pybind11::detail
-{
-template <>
-struct type_caster<std::vector<Card*>> : CardListCasterBase
-{
-    static handle cast(const std::vector<Card*>& src, return_value_policy,
-                       handle parent)
-    {
-        return CardListCasterBase::cast(src, return_value_policy::reference,
-                                        parent);
-    }
-
-    static handle cast(const std::vector<Card*>* src,
-                       return_value_policy policy, handle parent)
-    {
-        return cast(*src, policy, parent);
-    }
-};
-}  // namespace pybind11::detail
-
 namespace
 {
 struct CardsWrapper
@@ -150,15 +127,19 @@ void AddCards(pybind11::module& m)
         .def_readwrite("health_min", &SearchFilter::healthMin)
         .def_readwrite("health_max", &SearchFilter::healthMax);
 
+    // The card database owns both individual cards and the cards in lists.
     pybind11::class_<CardsWrapper>(
         m, "Cards",
         R"pbdoc(This class stores a list of cards and provides several search methods.)pbdoc")
         .def_static("all_cards", &CardsWrapper::GetAllCards,
-                    R"pbdoc(Returns a list of all cards.)pbdoc")
+                    R"pbdoc(Returns a list of all cards.)pbdoc",
+                    pybind11::return_value_policy::reference)
         .def_static("all_standard_cards", &CardsWrapper::GetAllStandardCards,
-                    R"pbdoc(Returns a list of all standard cards.)pbdoc")
+                    R"pbdoc(Returns a list of all standard cards.)pbdoc",
+                    pybind11::return_value_policy::reference)
         .def_static("all_wild_cards", &CardsWrapper::GetAllWildCards,
-                    R"pbdoc(Returns a list of all wild cards.)pbdoc")
+                    R"pbdoc(Returns a list of all wild cards.)pbdoc",
+                    pybind11::return_value_policy::reference)
         .def_static("find_card_by_id", &CardsWrapper::FindCardByID,
                     R"pbdoc(Returns a card that matches id.
 
@@ -181,6 +162,7 @@ void AddCards(pybind11::module& m)
                     Parameters
                     ----------
                     rarity : The rarity of the card.)pbdoc",
+                    pybind11::return_value_policy::reference,
                     pybind11::arg("rarity"))
         .def_static("find_card_by_class", &CardsWrapper::FindCardByClass,
                     R"pbdoc(Returns a list of cards that matches card_class.
@@ -188,6 +170,7 @@ void AddCards(pybind11::module& m)
                     Parameters
                     ----------
                     card_class : The class of the card.)pbdoc",
+                    pybind11::return_value_policy::reference,
                     pybind11::arg("card_class"))
         .def_static("find_card_by_set", &CardsWrapper::FindCardBySet,
                     R"pbdoc(Returns a list of cards that matches card_set.
@@ -195,6 +178,7 @@ void AddCards(pybind11::module& m)
                     Parameters
                     ----------
                     card_set : The set of the card.)pbdoc",
+                    pybind11::return_value_policy::reference,
                     pybind11::arg("card_set"))
         .def_static("find_card_by_type", &CardsWrapper::FindCardByType,
                     R"pbdoc(Returns a list of cards that matches card_type.
@@ -202,6 +186,7 @@ void AddCards(pybind11::module& m)
                     Parameters
                     ----------
                     card_type : The type of the card.)pbdoc",
+                    pybind11::return_value_policy::reference,
                     pybind11::arg("card_type"))
         .def_static("find_card_by_race", &CardsWrapper::FindCardByRace,
                     R"pbdoc(Returns a list of cards that matches race.
@@ -209,6 +194,7 @@ void AddCards(pybind11::module& m)
                     Parameters
                     ----------
                     race : The race of the card.)pbdoc",
+                    pybind11::return_value_policy::reference,
                     pybind11::arg("race"))
         .def_static("find_card_by_name", &CardsWrapper::FindCardByName,
                     R"pbdoc(Returns a card that matches name.
@@ -226,7 +212,8 @@ void AddCards(pybind11::module& m)
             ----------
             min_val : The minimum cost value of the card.
             max_val : The maximum cost value of the card.)pbdoc",
-            pybind11::arg("min_val"), pybind11::arg("max_val"))
+            pybind11::return_value_policy::reference, pybind11::arg("min_val"),
+            pybind11::arg("max_val"))
         .def_static(
             "find_card_by_attack", &CardsWrapper::FindCardByAttack,
             R"pbdoc(Returns a list of cards whose cost is between min_val and max_val.
@@ -235,7 +222,8 @@ void AddCards(pybind11::module& m)
             ----------
             min_val : The minimum cost value of the card.
             max_val : The maximum cost value of the card.)pbdoc",
-            pybind11::arg("min_val"), pybind11::arg("max_val"))
+            pybind11::return_value_policy::reference, pybind11::arg("min_val"),
+            pybind11::arg("max_val"))
         .def_static(
             "find_card_by_health", &CardsWrapper::FindCardByHealth,
             R"pbdoc(Returns a list of cards whose health is between min_val and max_val.
@@ -244,7 +232,8 @@ void AddCards(pybind11::module& m)
             ----------
             min_val : The minimum health value of the card.
             max_val : The maximum health value of the card.)pbdoc",
-            pybind11::arg("min_val"), pybind11::arg("max_val"))
+            pybind11::return_value_policy::reference, pybind11::arg("min_val"),
+            pybind11::arg("max_val"))
         .def_static(
             "find_card_by_spell_power", &CardsWrapper::FindCardBySpellPower,
             R"pbdoc(Returns a list of cards whose spell power is between min_val and max_val
@@ -253,13 +242,15 @@ void AddCards(pybind11::module& m)
             ----------
             min_val : The minimum spell power value of the card.
             max_val : The maximum spell power value of the card.)pbdoc",
-            pybind11::arg("min_val"), pybind11::arg("max_val"))
+            pybind11::return_value_policy::reference, pybind11::arg("min_val"),
+            pybind11::arg("max_val"))
         .def_static("find_card_by_game_tag", &CardsWrapper::FindCardByGameTag,
                     R"pbdoc(Returns a list of cards that has game_tags.
 
                     Parameters
                     ----------
                     game_tags : A list of game tag of the card.)pbdoc",
+                    pybind11::return_value_policy::reference,
                     pybind11::arg("game_tags"))
         .def_static("hero_card", &CardsWrapper::GetHeroCard,
                     R"pbdoc(Returns a hero card that matches card_class.
