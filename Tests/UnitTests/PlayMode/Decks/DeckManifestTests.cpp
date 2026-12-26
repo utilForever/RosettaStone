@@ -40,6 +40,21 @@ TEST_CASE("[DeckManifest] - IdentityAndOriginalFixture")
         CHECK_EQ(cards[2 * i + 1]->id, originalIDs[i]);
     }
 
+    for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
+    {
+        const auto config = FixedDeckMirrorConfig(starter);
+
+        CHECK(std::ranges::equal(config.player1Deck, cards));
+        CHECK(std::ranges::equal(config.player2Deck, cards));
+        CHECK_EQ(config.player1Class, deck.GetClass());
+        CHECK_EQ(config.player2Class, deck.GetClass());
+        CHECK_EQ(config.formatType, deck.GetFormatType());
+        CHECK_EQ(config.startPlayer, starter);
+        CHECK(config.skipMulligan);
+        CHECK(config.doShuffle);
+        CHECK_FALSE(config.doFillDecks);
+    }
+
     auto changed = manifest;
     changed.deck = Deck(deck.GetFormatType(), deck.GetClass());
 
@@ -207,4 +222,88 @@ TEST_CASE("[DeckManifest] - LegalDecksOutsideRLSupport")
                          std::invalid_argument);
     CHECK_THROWS_WITH_AS(manifest.Fingerprint(), doctest::Contains(error),
                          std::invalid_argument);
+}
+
+TEST_CASE(
+    "[DeckManifest] - CuratedDecksSupportEngineObservationActionsAndSearch")
+{
+    for (const auto& manifest : GetSupportedDeckManifests())
+    {
+        for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
+        {
+            CAPTURE(manifest.id);
+            CAPTURE(starter);
+            REQUIRE_NOTHROW(manifest.Validate());
+
+            const auto& deck = manifest.deck;
+
+            auto config = FixedDeckMirrorConfig(starter);
+            config.player1Class = config.player2Class = deck.GetClass();
+            config.player1Deck = GameConfig::MakeStartingDeck(deck);
+            config.player2Deck = config.player1Deck;
+
+            ReplayGame game(config, 1129);
+
+            FixedDeckInformationSet information;
+            information.config = config;
+            information.actingPlayer = starter;
+
+            // Include the class-specific hero power in the replayed history.
+            const auto heroPower = PolicySchema::HERO_POWER +
+                                   (deck.GetClass() == CardClass::MAGE ? 9 : 0);
+
+            for (const auto index :
+                 { PolicySchema::END_TURN, PolicySchema::END_TURN, heroPower })
+            {
+                const PolicyActions policy(game.GetGame());
+
+                game.ApplyAction(policy.Decode(index));
+                information.history.push_back(
+                    EncodePublicAction(game.GetGame(), index));
+            }
+
+            information.observation = EncodeObservation(game.GetGame());
+
+            const auto seat = starter == PlayerType::PLAYER1 ? 0 : 1;
+
+            for (std::size_t slot = 0; slot < 5; ++slot)
+            {
+                information.knownDraws[seat][slot] =
+                    information.observation
+                        .hand[slot][ObservationSchema::CARD_ID];
+            }
+
+            UniformEvaluator evaluator;
+            const auto search =
+                SearchInformationSet(information, evaluator, { 4, 2 }, 1129);
+
+            REQUIRE(search.GetRootAction().has_value());
+            CHECK_EQ(search.visitCount, 4u);
+
+            const PolicyActions opening(game.GetGame());
+
+            CHECK_NOTHROW(opening.Decode(*search.GetRootAction()));
+
+            // Exercise every decision through ordinary play, including fatigue.
+            for (std::size_t decision = 0;
+                 decision < 512 &&
+                 game.GetOutcome(PlayerType::PLAYER1) == PlayState::PLAYING;
+                 ++decision)
+            {
+                CHECK_NOTHROW(EncodeObservation(game.GetGame()));
+
+                const PolicyActions policy(game.GetGame());
+                const auto& mask = policy.GetLegalMask();
+                const auto play = std::find(mask.begin() + 1, mask.end(), 1);
+                const auto index =
+                    play == mask.end()
+                        ? PolicySchema::END_TURN
+                        : static_cast<std::size_t>(play - mask.begin());
+
+                game.ApplyAction(policy.Decode(index));
+            }
+
+            CHECK_NE(game.GetOutcome(PlayerType::PLAYER1), PlayState::PLAYING);
+        }
+    }
 }
