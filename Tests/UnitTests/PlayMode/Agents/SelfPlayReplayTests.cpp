@@ -5,6 +5,8 @@
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <initializer_list>
 #include <limits>
 #include <set>
@@ -17,6 +19,7 @@ namespace
 SelfPlayEpisodeResult Episode(std::initializer_list<int> turns)
 {
     SelfPlayEpisodeResult episode{ { PlayState::WON, PlayState::LOST } };
+    episode.provenance = SelfPlayEpisodeConfig{}.ResolveProvenance();
 
     for (const auto turn : turns)
     {
@@ -150,6 +153,10 @@ TEST_CASE("[SelfPlayReplay] - RejectsInvalidEpisodesAtomically")
     {
         episode.decisions.back().sample.policyTarget[0] = 0;
     }
+    SUBCASE("Invalid deck fingerprint")
+    {
+        episode.provenance.player1Fingerprint.clear();
+    }
     SUBCASE("Invalid sample that would be evicted")
     {
         episode.decisions.front().sample.policyTarget[1] = 1;
@@ -157,6 +164,33 @@ TEST_CASE("[SelfPlayReplay] - RejectsInvalidEpisodesAtomically")
 
     CHECK_THROWS_AS(replay.AppendEpisode(episode), std::invalid_argument);
     CHECK_EQ(replay.GetSize(), 2);
+    CHECK_EQ(replay.SampleBatch(16, 42), before);
+}
+
+TEST_CASE("[SelfPlayReplay] - RejectsTransplantedProvenance")
+{
+    const auto first = SelfPlayReplay::SerializeEpisode(Episode({ 1, 2 }));
+    auto other = Episode({ 3, 4 });
+
+    SelfPlayEpisodeConfig config;
+    config.gameSeed = 1082;
+    config.matchup.player2DeckID = "wild_warrior_minions_v1";
+
+    other.provenance = config.ResolveProvenance();
+
+    const auto second = SelfPlayReplay::SerializeEpisode(other);
+
+    SelfPlayReplay replay(2);
+    replay.AppendEpisode(first);
+    replay.AppendEpisode(second);
+
+    const auto before = replay.SampleBatch(16, 42);
+    const auto offset =
+        SelfPlayReplay::HEADER_SIZE + 2 * SelfPlaySample::BYTE_SIZE;
+    const auto swapped = first.substr(0, offset) + second.substr(offset);
+
+    CHECK_THROWS_WITH_AS(replay.AppendEpisode(swapped),
+                         "Invalid episode checksum", std::invalid_argument);
     CHECK_EQ(replay.SampleBatch(16, 42), before);
 }
 
@@ -169,8 +203,12 @@ TEST_CASE("[SelfPlayReplay] - FramingVersionsAndInterruptedWrites")
     const auto episode = Episode({ 2, 3 });
     auto bytes = SelfPlayReplay::SerializeEpisode(episode);
 
-    CHECK_EQ(bytes.size(),
-             SelfPlayReplay::HEADER_SIZE + 2 * SelfPlaySample::BYTE_SIZE);
+    const auto offset =
+        SelfPlayReplay::HEADER_SIZE + 2 * SelfPlaySample::BYTE_SIZE;
+    constexpr auto checksumSize = sizeof(std::uint64_t);
+
+    CHECK_EQ(bytes.substr(offset, bytes.size() - offset - checksumSize),
+             episode.provenance.ToJson().dump());
     CHECK_EQ(
         bytes.substr(SelfPlayReplay::HEADER_SIZE, SelfPlaySample::BYTE_SIZE),
         episode.decisions.front().sample.Serialize());
@@ -179,9 +217,21 @@ TEST_CASE("[SelfPlayReplay] - FramingVersionsAndInterruptedWrites")
     {
         bytes.resize(8);
     }
-    SUBCASE("Partial last sample")
+    SUBCASE("Partial provenance")
+    {
+        bytes.resize(bytes.size() - checksumSize - 1);
+    }
+    SUBCASE("Partial checksum")
     {
         bytes.pop_back();
+    }
+    SUBCASE("Incorrect checksum")
+    {
+        bytes.back() ^= 1;
+    }
+    SUBCASE("Partial last sample")
+    {
+        bytes.resize(offset - 1);
     }
     SUBCASE("Missing whole last sample")
     {
@@ -197,7 +247,30 @@ TEST_CASE("[SelfPlayReplay] - FramingVersionsAndInterruptedWrites")
     }
     SUBCASE("Unknown envelope version")
     {
-        bytes[4] = 2;
+        bytes[4] = 4;
+    }
+    SUBCASE("Legacy episodes")
+    {
+        SUBCASE("v1 without provenance")
+        {
+            bytes[4] = 1;
+            bytes.resize(offset);
+        }
+        SUBCASE("v2 without checksum")
+        {
+            bytes[4] = 2;
+            bytes.resize(bytes.size() - checksumSize);
+        }
+
+        CHECK_THROWS_WITH_AS(replay.AppendEpisode(bytes),
+                             "Unsupported self-play envelope version",
+                             std::invalid_argument);
+        CHECK_EQ(replay.SampleBatch(1, 42), before);
+        return;
+    }
+    SUBCASE("Missing provenance")
+    {
+        bytes.resize(offset);
     }
     SUBCASE("Zero records")
     {

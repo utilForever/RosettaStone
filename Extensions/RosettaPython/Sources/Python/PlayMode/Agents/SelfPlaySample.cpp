@@ -2,11 +2,11 @@
 
 #include <Python/PlayMode/Agents/SelfPlaySample.hpp>
 #include <Rosetta/Common/DefaultFloatEnvScope.hpp>
-#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
 
 #include <pybind11/stl.h>
+#include <nlohmann/json.hpp>
 
 #include <cmath>
 #include <numeric>
@@ -263,7 +263,10 @@ void AddSelfPlaySample(pybind11::module& m)
         .def(
             "append_episode",
             [](SelfPlayReplay& replay, const pybind11::bytes& bytes) {
-                replay.AppendEpisode(static_cast<std::string>(bytes));
+                const auto provenance =
+                    replay.AppendEpisode(static_cast<std::string>(bytes));
+                return pybind11::module_::import("json").attr("loads")(
+                    provenance.ToJson().dump());
             },
             pybind11::arg("data"))
         .def(

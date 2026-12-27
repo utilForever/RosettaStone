@@ -17,6 +17,8 @@ import torch
 from pyRosettaRL import PolicyValueNetwork, load_training_batch, run_training_iteration
 from rosetta_rl_iteration import run_iteration
 
+RECORD_SIZE = struct.calcsize("<4sII444i4846s4846ff")
+
 
 def write_config(root, name, **changes):
     config = {
@@ -338,9 +340,9 @@ def test_unknown_deck_leaves_torch_and_output_untouched(tmp_path, seat, invalid_
 
 def test_best_policy_drives_self_play(native_run, tmp_path):
     _, native, _ = native_run
-    record_size = struct.calcsize("<4sII444i4846s4846ff")
     reference = Path(native["episodes"][0]).read_bytes()
-    for record_offset in range(12, len(reference), record_size):
+    count = struct.unpack_from("<4sII", reference)[2]
+    for record_offset in range(12, 12 + count * RECORD_SIZE, RECORD_SIZE):
         mask_offset = record_offset + struct.calcsize("<4sII444i")
         policy_offset = mask_offset + 4846
         mask = reference[mask_offset:policy_offset]

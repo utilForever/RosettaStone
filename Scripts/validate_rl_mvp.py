@@ -97,7 +97,7 @@ def validate(cli, trainer, root, baseline):
     assert len(manifest["batches"]) == iteration["training_steps"]
     for path in manifest["episodes"]:
         magic, version, count = struct.unpack_from("<4sII", Path(path).read_bytes())
-        assert (magic, version) == (b"RSEP", 1) and count > 0
+        assert (magic, version) == (b"RSEP", 3) and count > 0
     for path in manifest["batches"]:
         assert struct.unpack_from("<4sII", Path(path).read_bytes()) == (
             b"RSBT",
