@@ -14,9 +14,9 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <string>
+#include <utility>
 
 namespace RosettaStone::RL
 {
@@ -44,19 +44,29 @@ struct Float32Default
 
 Json ReadConfig(const fs::path& path)
 {
-    auto config = Utils::ReadConfig(
-        path,
-        { { "output_dir", nullptr },   { "best_model", nullptr },
-          { "matchup", nullptr },      { "replay_episodes", Json::array() },
-          { "episodes", 1 },           { "replay_capacity", 4096 },
-          { "batch_size", 32 },        { "training_steps", 1 },
-          { "game_seed", 1081 },       { "search_seed", 42 },
-          { "replay_seed", 1081 },     { "training_seed", 1081 },
-          { "simulations", 32 },       { "max_depth", 8 },
-          { "max_decisions", 512 },    { "exploration", 1.0 },
-          { "root_noise_alpha", 0.3 }, { "root_noise_fraction", 0.25 },
-          { "temperature", 1.0 },      { "temperature_turns", 30 } },
-        "iteration");
+    auto config = Utils::ReadConfig(path,
+                                    { { "output_dir", nullptr },
+                                      { "best_model", nullptr },
+                                      { "matchup", nullptr },
+                                      { "matchup_sampling", nullptr },
+                                      { "replay_episodes", Json::array() },
+                                      { "episodes", 1 },
+                                      { "replay_capacity", 4096 },
+                                      { "batch_size", 32 },
+                                      { "training_steps", 1 },
+                                      { "game_seed", 1081 },
+                                      { "search_seed", 42 },
+                                      { "replay_seed", 1081 },
+                                      { "training_seed", 1081 },
+                                      { "simulations", 32 },
+                                      { "max_depth", 8 },
+                                      { "max_decisions", 512 },
+                                      { "exploration", 1.0 },
+                                      { "root_noise_alpha", 0.3 },
+                                      { "root_noise_fraction", 0.25 },
+                                      { "temperature", 1.0 },
+                                      { "temperature_turns", 30 } },
+                                    "iteration");
 
     const auto base = fs::absolute(path).parent_path();
 
@@ -124,17 +134,6 @@ Json ReadConfig(const fs::path& path)
     return config;
 }
 
-std::string ReadBytes(const fs::path& path)
-{
-    std::ifstream input(path, std::ios::binary);
-    TORCH_CHECK(input.is_open(), "Cannot open replay episode: ", path);
-
-    std::string bytes(std::istreambuf_iterator<char>(input), {});
-    TORCH_CHECK(!input.bad(), "Cannot read replay episode: ", path);
-
-    return bytes;
-}
-
 std::array<double, 3> TrainNative(const fs::path& initialWeights,
                                   const std::vector<fs::path>& batches,
                                   const fs::path& candidate)
@@ -168,7 +167,10 @@ std::filesystem::path RunTrainingIteration(
                 "Use cpp without a callback or python with a trainer callback");
 
     auto config = ReadConfig(configPath);
-    const auto matchup = ReadMatchup(config);
+
+    SelfPlayEpisodeConfig episodeConfig;
+    episodeConfig.matchup = ReadMatchup(config, episodeConfig.matchupSampling);
+
     const auto output = Utf8Path(config["output_dir"].get<std::string>());
 
     auto staging = output;
@@ -178,6 +180,15 @@ std::filesystem::path RunTrainingIteration(
                 "Iteration output already exists: ", output);
     TORCH_CHECK(!fs::exists(fs::symlink_status(staging)),
                 "Iteration staging already exists: ", staging);
+
+    SelfPlayReplay replay(config["replay_capacity"].get<std::size_t>());
+    auto provenance = Json::array();
+
+    for (const auto& path : config["replay_episodes"])
+    {
+        provenance.push_back(
+            AppendReplayEpisode(replay, Utf8Path(path.get<std::string>())));
+    }
 
     const Float32Default defaultDtype;
     at::set_num_threads(1);
@@ -192,20 +203,13 @@ std::filesystem::path RunTrainingIteration(
         initial->LoadWeights(Utf8Path(config["best_model"].get<std::string>()));
     }
 
-    SelfPlayReplay replay(config["replay_capacity"].get<std::size_t>());
-
-    for (const auto& path : config["replay_episodes"])
-    {
-        replay.AppendEpisode(ReadBytes(Utf8Path(path.get<std::string>())));
-    }
-
     fs::create_directories(output.parent_path());
     TORCH_CHECK(fs::create_directory(staging),
                 "Cannot create iteration staging: ", staging);
 
     try
     {
-        Json manifest = { { "format_version", 1 },
+        Json manifest = { { "format_version", ITERATION_VERSION },
                           { "status", "candidate_ready" },
                           { "trainer", trainerName },
                           { "config", config },
@@ -221,8 +225,6 @@ std::filesystem::path RunTrainingIteration(
 
         ModelEvaluator evaluator(initial);
 
-        SelfPlayEpisodeConfig episodeConfig;
-        episodeConfig.matchup = matchup;
         episodeConfig.searchLimits = { config["simulations"].get<std::size_t>(),
                                        config["max_depth"].get<std::size_t>() };
         episodeConfig.maxDecisions = config["max_decisions"].get<std::size_t>();
@@ -239,6 +241,7 @@ std::filesystem::path RunTrainingIteration(
 
         for (std::uint32_t i = 0; i < episodeCount; ++i)
         {
+            episodeConfig.matchupIndex = i;
             episodeConfig.gameSeed =
                 config["game_seed"].get<std::uint32_t>() + i;
             episodeConfig.searchSeed =
@@ -249,9 +252,9 @@ std::filesystem::path RunTrainingIteration(
 
             const auto bytes = SelfPlayReplay::SerializeEpisode(episode);
 
-            replay.AppendEpisode(bytes);
+            provenance.push_back(replay.AppendEpisode(bytes).ToJson());
 
-            const auto name = "episode-" + std::to_string(i) + ".rsep";
+            const auto name = EpisodeFileName(i);
 
             WriteBytes(staging / name, bytes);
 
@@ -260,6 +263,10 @@ std::filesystem::path RunTrainingIteration(
                 { { "game_seed", episodeConfig.gameSeed },
                   { "search_seed", episodeConfig.searchSeed } });
         }
+
+        manifest["episode_provenance"] = std::move(provenance);
+        manifest["episode_provenance_checksum"] =
+            EpisodeProvenanceChecksum(manifest);
 
         std::vector<fs::path> batches;
         const auto steps = config["training_steps"].get<std::uint32_t>();

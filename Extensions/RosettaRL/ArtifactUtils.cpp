@@ -2,6 +2,7 @@
 
 #include <RosettaRL/ArtifactUtils.hpp>
 
+#include <Rosetta/Common/Fnv1a64.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
@@ -11,6 +12,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <iterator>
 
 namespace RosettaStone::RL::Utils
 {
@@ -45,6 +47,28 @@ fs::path ReadPath(const Json& value, const fs::path& base)
     return path;
 }
 
+Json AppendReplayEpisode(PlayMode::SelfPlayReplay& replay, const fs::path& path)
+{
+    TORCH_CHECK(fs::is_regular_file(path),
+                "Expected a replay file: ", PathText(path));
+
+    std::ifstream input(path, std::ios::binary);
+    TORCH_CHECK(input.is_open(),
+                "Cannot open replay episode: ", PathText(path));
+
+    const std::string bytes(std::istreambuf_iterator<char>(input), {});
+    TORCH_CHECK(!input.bad(), "Cannot read replay episode: ", PathText(path));
+
+    return replay.AppendEpisode(bytes).ToJson();
+}
+
+std::uint64_t EpisodeProvenanceChecksum(const Json& manifest)
+{
+    return Fnv1a64(Json::array({ manifest.at("episodes"),
+                                 manifest.at("episode_provenance") })
+                       .dump());
+}
+
 Json ReadJson(const fs::path& path, std::string_view description)
 {
     std::ifstream input(path);
@@ -70,9 +94,40 @@ Json ReadConfig(const fs::path& path, Json defaults, std::string_view kind)
     return defaults;
 }
 
-PlayMode::DeckMatchup ReadMatchup(Json& config)
+PlayMode::DeckMatchup ReadMatchup(
+    Json& config, std::optional<PlayMode::MatchupSampling>& sampling)
 {
-    const auto& matchup = config.at("matchup");
+    const auto& matchup = config["matchup"];
+    auto& settings = config["matchup_sampling"];
+
+    if (!settings.is_null())
+    {
+        TORCH_CHECK(matchup.is_null() && settings.is_object(),
+                    "matchup_sampling must be an object and excludes matchup");
+
+        if (!settings.contains("deck_ids"))
+        {
+            settings["deck_ids"] = Json::array();
+
+            for (const auto& manifest : PlayMode::GetSupportedDeckManifests())
+            {
+                settings["deck_ids"].push_back(manifest.id);
+            }
+        }
+
+        if (!settings.contains("allow_mirrors"))
+        {
+            settings["allow_mirrors"] = true;
+        }
+
+        sampling = PlayMode::MatchupSampling::FromJson(settings);
+        config.erase("matchup");
+
+        return {};
+    }
+
+    sampling.reset();
+    config.erase("matchup_sampling");
 
     if (matchup.is_null())
     {
@@ -144,6 +199,8 @@ Json SchemaVersions()
              { "observation", ObservationSchema::VERSION },
              { "policy", PolicySchema::VERSION },
              { "sample", SelfPlaySample::VERSION },
-             { "replay", SelfPlayReplay::VERSION } };
+             { "replay", SelfPlayReplay::VERSION },
+             { "episode", SelfPlayReplay::EPISODE_VERSION },
+             { "provenance", EpisodeProvenance::VERSION } };
 }
 }  // namespace RosettaStone::RL::Utils

@@ -33,22 +33,36 @@ def main():
             "training_seed": 1081,
         }
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        result = subprocess.run([cli, "iterate", config_path], cwd=root, check=True,
-                                capture_output=True, text=True, encoding="utf-8")
+        result = subprocess.run(
+            [cli, "iterate", config_path],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
 
         manifest_path = root / "first" / "manifest.json"
         assert Path(result.stdout.strip()) == manifest_path
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        assert manifest["format_version"] == 1
+        assert manifest["format_version"] == 2
         assert manifest["status"] == "candidate_ready"
         assert manifest["trainer"] == "cpp"
         assert manifest["schema_versions"] == {
-            "artifact": 1, "model": 1, "observation": 1,
-            "policy": 1, "sample": 1, "replay": 1,
+            "artifact": 1,
+            "model": 1,
+            "observation": 1,
+            "policy": 1,
+            "sample": 1,
+            "replay": 1,
+            "episode": 3,
+            "provenance": 1,
         }
         assert manifest["losses"]["step"] == config["training_steps"]
-        assert all(math.isfinite(manifest["losses"][key])
-                   for key in ("policy", "value", "total"))
+        assert all(
+            math.isfinite(manifest["losses"][key])
+            for key in ("policy", "value", "total")
+        )
         assert manifest["episode_seeds"] == [
             {"game_seed": 1081, "search_seed": 42},
             {"game_seed": 1082, "search_seed": 43},
@@ -60,8 +74,19 @@ def main():
         artifacts += [Path(path) for path in manifest["episodes"] + manifest["batches"]]
         assert all(path.is_file() for path in artifacts)
         assert not (root / "first.pending").exists()
-        count = sum(struct.unpack_from("<4sII", Path(path).read_bytes())[2]
-                    for path in manifest["episodes"])
+        count = 0
+        for path, provenance, seed in zip(
+            manifest["episodes"],
+            manifest["episode_provenance"],
+            manifest["episode_seeds"],
+            strict=True,
+        ):
+            data = Path(path).read_bytes()
+            magic, version, rows = struct.unpack_from("<4sII", data)
+            assert (magic, version) == (b"RSEP", 3) and rows > 0
+            assert json.loads(data[12 + rows * 26022 : -8]) == provenance
+            assert all(provenance[key] == value for key, value in seed.items())
+            count += rows
         assert manifest["replay_size"] == min(count, config["replay_capacity"])
         for path in map(Path, manifest["batches"]):
             assert struct.unpack_from("<4sII", path.read_bytes()) == (b"RSBT", 1, 4)
@@ -74,14 +99,22 @@ def main():
             config,  # Reusing an existing output directory is never a resume.
             {**config, "output_dir": "zero", "episodes": 0},
             {**config, "output_dir": "typo", "episode": 1},
-            {**config, "output_dir": "truncated", "max_decisions": 1,
-             "best_model": best, "replay_episodes": replay},
+            {
+                **config,
+                "output_dir": "truncated",
+                "max_decisions": 1,
+                "best_model": best,
+                "replay_episodes": replay,
+            },
         ]
         for failed in failed_configs:
             config_path.write_text(json.dumps(failed), encoding="utf-8")
             result = subprocess.run(
-                [cli, "iterate", config_path], cwd=root,
-                capture_output=True, text=True, errors="replace",
+                [cli, "iterate", config_path],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                errors="replace",
             )
             assert result.returncode > 0, result.stdout + result.stderr
             assert result.stderr, "A failed iteration must report its error"
@@ -95,10 +128,12 @@ def main():
         pending.mkdir()
         sentinel = pending / "keep.txt"
         sentinel.write_text("previous interrupted run", encoding="utf-8")
-        config_path.write_text(json.dumps({**config, "output_dir": "occupied"}),
-                               encoding="utf-8")
-        result = subprocess.run([cli, "iterate", config_path], cwd=root,
-                                capture_output=True)
+        config_path.write_text(
+            json.dumps({**config, "output_dir": "occupied"}), encoding="utf-8"
+        )
+        result = subprocess.run(
+            [cli, "iterate", config_path], cwd=root, capture_output=True
+        )
         assert result.returncode > 0
         assert sentinel.read_text(encoding="utf-8") == "previous interrupted run"
         assert not (root / "occupied").exists()
@@ -106,8 +141,9 @@ def main():
         # Resolve the link before '..' for model, replay and new output paths.
         (root / "first" / "child").mkdir()
         try:
-            (root / "link").symlink_to(root / "first" / "child",
-                                     target_is_directory=True)
+            (root / "link").symlink_to(
+                root / "first" / "child", target_is_directory=True
+            )
         except OSError as error:
             if os.name != "nt" or error.winerror not in (5, 50, 1314):
                 raise
@@ -125,14 +161,22 @@ def main():
             "training_steps": 1,
         }
         config_path.write_text(json.dumps(linked_config), encoding="utf-8")
-        result = subprocess.run([cli, "iterate", config_path], cwd=root,
-                                capture_output=True, text=True, encoding="utf-8")
+        result = subprocess.run(
+            [cli, "iterate", config_path],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
         assert result.returncode == 0, result.stdout + result.stderr
         linked_output = root / "first" / "new parent" / "linked"
         assert Path(result.stdout.strip()) == linked_output / "manifest.json"
-        linked = json.loads((linked_output / "manifest.json").read_text(encoding="utf-8"))
+        linked = json.loads(
+            (linked_output / "manifest.json").read_text(encoding="utf-8")
+        )
         assert linked["config"]["best_model"] == manifest["initial_model"]
         assert linked["episodes"][0] == manifest["episodes"][0]
+        assert linked["episode_provenance"] == [manifest["episode_provenance"][0]] * 2
         assert Path(linked["episodes"][1]).read_bytes() == Path(replay[0]).read_bytes()
         assert Path(linked["candidate"]).is_file()
         assert not (root / "new parent").exists()

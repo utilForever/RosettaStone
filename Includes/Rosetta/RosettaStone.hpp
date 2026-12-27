@@ -61,6 +61,7 @@
 #include <Rosetta/Common/Enums/TargetingEnums.hpp>
 #include <Rosetta/Common/Enums/TaskEnums.hpp>
 #include <Rosetta/Common/Enums/TriggerEnums.hpp>
+#include <Rosetta/Common/Fnv1a64.hpp>
 #include <Rosetta/Common/Macros.hpp>
 #include <Rosetta/Common/PriorityQueue.hpp>
 #include <Rosetta/Common/SpinLocks.hpp>

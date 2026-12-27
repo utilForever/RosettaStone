@@ -11,6 +11,7 @@ if "ROSETTA_RL_CLI" not in os.environ:
     pytest.skip("Run the RosettaRLArena CTest", allow_module_level=True)
 
 import torch
+from pyRosetta import supported_deck_manifest
 from pyRosettaRL import PolicyValueNetwork, run_arena_evaluation
 
 MAGE = "fixed_deck_mirror_v1"
@@ -27,6 +28,16 @@ def write_config(root, **changes):
     path = root / "arena.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     return path
+
+
+def native_report(path):
+    native = subprocess.run(
+        [os.environ["ROSETTA_RL_CLI"], "arena", path],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    return json.loads(native.stdout)
 
 
 def test_model_arena_matches_native_uniform_and_repeats(tmp_path):
@@ -51,14 +62,7 @@ def test_model_arena_matches_native_uniform_and_repeats(tmp_path):
         finally:
             torch.set_default_dtype(previous_dtype)
 
-        native = subprocess.run(
-            [os.environ["ROSETTA_RL_CLI"], "arena", path],
-            check=True,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-        )
-        assert json.loads(native.stdout) == report
+        assert native_report(path) == report
         assert json.loads(run_arena_evaluation(path)) == report
         assert report["games"] == baseline["games"]
         assert (report["wins"], report["draws"], report["losses"], report["score"]) == (
@@ -96,13 +100,7 @@ def test_loaded_incumbent_policy_changes_arena_games(
         tmp_path, incumbent=weights.name, matchup=matchup, start_player=starter
     )
     paired = json.loads(run_arena_evaluation(path))
-    native = subprocess.run(
-        [os.environ["ROSETTA_RL_CLI"], "arena", path],
-        check=True,
-        capture_output=True,
-        encoding="utf-8",
-    )
-    assert json.loads(native.stdout) == paired
+    assert native_report(path) == paired
     assert paired["config"]["matchup"] == matchup
     assert paired["fixture"] == (
         player1 if player1 == player2 else "fixed_deck_matchup_v1"
@@ -111,6 +109,15 @@ def test_loaded_incumbent_policy_changes_arena_games(
     # so the starting player wins on fatigue.
     first, second = paired["games"]
     assert (first["candidate_seat"], second["candidate_seat"]) == (1, 2)
+    provenance = first["provenance"]
+    assert provenance == second["provenance"]
+    assert provenance["sampling"] is None
+    assert provenance["start_player"] == starter
+    for seat, deck in matchup.items():
+        assert provenance[seat] == {
+            "id": deck,
+            "fingerprint": supported_deck_manifest(deck).fingerprint(),
+        }
     assert first["outcome"] == (
         "win" if starter == 1 and player2 == WARRIOR else "loss"
     )
@@ -120,6 +127,36 @@ def test_loaded_incumbent_policy_changes_arena_games(
     wins = sum(game["outcome"] == "win" for game in paired["games"])
     assert (paired["wins"], paired["draws"], paired["losses"]) == (wins, 0, 2 - wins)
     assert paired["score"] == wins / 2
+
+
+def test_sampled_arena_keeps_one_matchup_per_seed_pair(tmp_path):
+    sampling = {"seed": 37, "deck_ids": [WARRIOR, MAGE], "allow_mirrors": False}
+    seeds = [{"game_seed": 1081 + i, "search_seed": 42 + i} for i in range(2)]
+    path = write_config(
+        tmp_path, matchup_sampling=sampling, seeds=seeds, start_player=2
+    )
+    report = json.loads(run_arena_evaluation(path))
+    assert native_report(path) == report
+    assert report["format_version"] == 2
+    assert report["fixture"] == "sampled_matchup_v1"
+    assert report["config"]["matchup_sampling"] == sampling
+    assert len(report["games"]) == 2 * len(seeds)
+    fingerprints = {
+        deck: supported_deck_manifest(deck).fingerprint()
+        for deck in sampling["deck_ids"]
+    }
+    for index, seed in enumerate(seeds):
+        first, second = report["games"][2 * index : 2 * index + 2]
+        assert (first["candidate_seat"], second["candidate_seat"]) == (1, 2)
+        provenance = first["provenance"]
+        assert provenance == second["provenance"]
+        assert provenance["version"] == 1
+        assert provenance["start_player"] == 2
+        assert provenance["sampling"] == {**sampling, "index": index}
+        for key, value in seed.items():
+            assert provenance[key] == first[key] == second[key] == value
+        decks = (provenance["player1"], provenance["player2"])
+        assert {deck["id"]: deck["fingerprint"] for deck in decks} == fingerprints
 
 
 def test_arena_preserves_cpu_autocast_on_success_and_failure(tmp_path):
@@ -177,6 +214,13 @@ def test_arena_preserves_cpu_autocast_on_success_and_failure(tmp_path):
         {"seeds": [{"game_seed": True, "search_seed": 42}]},
         {"matchup": MAGE},
         {"matchup": {"player1": MAGE, "player2": WARRIOR, "extra": 1}},
+        {"matchup_sampling": {"seed": -1}},
+        {"matchup_sampling": {"seed": 1, "index": 0}},
+        {"matchup_sampling": {"seed": 1, "deck_ids": [MAGE], "allow_mirrors": False}},
+        {
+            "matchup": {"player1": MAGE, "player2": WARRIOR},
+            "matchup_sampling": {"seed": 1},
+        },
     ],
 )
 def test_arena_rejects_invalid_or_incomplete_runs(tmp_path, changes):

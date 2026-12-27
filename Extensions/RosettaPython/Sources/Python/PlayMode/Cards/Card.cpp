@@ -26,6 +26,7 @@ void AddCard(pybind11::module& m)
         .def_readwrite("name", &Card::name, R"pbdoc(Name of the card.)pbdoc")
         .def_readwrite("text", &Card::text, R"pbdoc(Text of the card.)pbdoc")
         .def_readwrite("game_tags", &Card::gameTags,
+                       pybind11::return_value_policy::copy,
                        R"pbdoc(Game tags of the card.)pbdoc")
         .def_readwrite("play_reqs", &Card::playRequirements,
                        R"pbdoc(Play requirements of the card.)pbdoc")

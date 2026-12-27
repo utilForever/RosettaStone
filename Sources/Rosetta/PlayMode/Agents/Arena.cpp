@@ -39,6 +39,7 @@ ArenaResult RunArena(const ArenaConfig& config, BatchedEvaluator& candidate,
 
     SelfPlayEpisodeConfig episodeConfig;
     episodeConfig.matchup = config.matchup;
+    episodeConfig.matchupSampling = config.matchupSampling;
     episodeConfig.startPlayer = config.startPlayer;
     episodeConfig.searchLimits = config.searchLimits;
     episodeConfig.exploration = config.exploration;
@@ -64,10 +65,12 @@ ArenaResult RunArena(const ArenaConfig& config, BatchedEvaluator& candidate,
                 throw std::runtime_error("Arena game reached maxDecisions");
             }
 
-            result.games.push_back({ seed, seat,
-                                     episode.outcomes[first ? 0 : 1],
-                                     episode.decisions.size() });
+            result.games.push_back(
+                { seed, seat, episode.outcomes[first ? 0 : 1],
+                  episode.decisions.size(), episode.provenance });
         }
+
+        ++episodeConfig.matchupIndex;
     }
 
     return result;

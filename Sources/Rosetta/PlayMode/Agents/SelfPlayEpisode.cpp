@@ -6,8 +6,12 @@
 #include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <cmath>
+#include <limits>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +19,21 @@ namespace RosettaStone::PlayMode
 {
 namespace
 {
+using Json = nlohmann::json;
+
+std::uint32_t ReadUint32(const Json& object, const char* key)
+{
+    const auto& value = object.at(key);
+
+    if (!value.is_number_integer() || value < 0 ||
+        value.get<std::uint64_t>() > std::numeric_limits<std::uint32_t>::max())
+    {
+        throw std::invalid_argument(std::string(key) + " must be a uint32");
+    }
+
+    return value.get<std::uint32_t>();
+}
+
 // At the first MAIN_ACTION each seat has drawn four cards. The second
 // player's Coin occupies a hand slot without consuming a draw position.
 struct SeatDraws
@@ -139,6 +158,195 @@ GameConfig FixedDeckMirrorConfig(PlayerType startPlayer)
     return DeckMatchup{}.MakeGameConfig(startPlayer);
 }
 
+void MatchupSampling::Validate() const
+{
+    if (deckIDs.empty() || (!allowMirrors && deckIDs.size() < 2))
+    {
+        throw std::invalid_argument("Too few decks for matchup sampling");
+    }
+
+    std::set<std::string_view> seen;
+    const auto format =
+        GetSupportedDeckManifest(deckIDs.front()).deck.GetFormatType();
+
+    for (const auto& id : deckIDs)
+    {
+        const auto& manifest = GetSupportedDeckManifest(id);
+        manifest.Validate();
+
+        if (!seen.insert(id).second || manifest.deck.GetFormatType() != format)
+        {
+            throw std::invalid_argument(
+                "Matchup sampling requires distinct deck IDs of one format");
+        }
+    }
+}
+
+DeckMatchup MatchupSampling::Sample(std::uint32_t index) const
+{
+    Validate();
+
+    std::seed_seq sequence{ seed, index };
+    std::mt19937 random(sequence);
+
+    // Specify the bounded draw so different standard libraries agree.
+    const auto draw = [&random](std::size_t count) {
+        constexpr std::uint64_t range = std::uint64_t{ 1 } << 32;
+        auto value = random();
+
+        while (value >= range - range % count)
+        {
+            value = random();
+        }
+
+        return value % count;
+    };
+
+    const auto first = draw(deckIDs.size());
+    auto second = draw(allowMirrors ? deckIDs.size() : deckIDs.size() - 1);
+
+    if (!allowMirrors && second >= first)
+    {
+        ++second;
+    }
+
+    return { deckIDs[first], deckIDs[second] };
+}
+
+Json MatchupSampling::ToJson() const
+{
+    return { { "seed", seed },
+             { "deck_ids", deckIDs },
+             { "allow_mirrors", allowMirrors } };
+}
+
+MatchupSampling MatchupSampling::FromJson(const Json& settings)
+{
+    if (!settings.is_object() || settings.size() != 3 ||
+        !settings.contains("seed") || !settings.contains("deck_ids") ||
+        !settings["deck_ids"].is_array() ||
+        !settings.contains("allow_mirrors") ||
+        !settings["allow_mirrors"].is_boolean())
+    {
+        throw std::invalid_argument(
+            "matchup_sampling requires seed, deck_ids and allow_mirrors");
+    }
+
+    MatchupSampling sampling;
+    sampling.seed = ReadUint32(settings, "seed");
+    sampling.allowMirrors = settings["allow_mirrors"].get<bool>();
+
+    for (const auto& id : settings["deck_ids"])
+    {
+        if (!id.is_string())
+        {
+            throw std::invalid_argument("deck_ids must be strings");
+        }
+
+        sampling.deckIDs.push_back(id.get<std::string>());
+    }
+
+    sampling.Validate();
+    return sampling;
+}
+
+EpisodeProvenance SelfPlayEpisodeConfig::ResolveProvenance() const
+{
+    if (matchupSampling && matchup != DeckMatchup{})
+    {
+        throw std::invalid_argument(
+            "Cannot combine fixed and sampled matchups");
+    }
+
+    const auto decks =
+        matchupSampling ? matchupSampling->Sample(matchupIndex) : matchup;
+    return { decks,
+             GetSupportedDeckManifest(decks.player1DeckID).Fingerprint(),
+             GetSupportedDeckManifest(decks.player2DeckID).Fingerprint(),
+             gameSeed,
+             searchSeed,
+             startPlayer,
+             matchupSampling,
+             matchupSampling ? matchupIndex : 0 };
+}
+
+Json EpisodeProvenance::ToJson() const
+{
+    if (startPlayer != PlayerType::PLAYER1 &&
+        startPlayer != PlayerType::PLAYER2)
+    {
+        throw std::invalid_argument("Invalid episode starting seat");
+    }
+
+    Json settings = nullptr;
+
+    if (sampling)
+    {
+        settings = sampling->ToJson();
+        settings["index"] = index;
+    }
+
+    return { { "version", VERSION },
+             { "game_seed", gameSeed },
+             { "search_seed", searchSeed },
+             { "start_player", startPlayer == PlayerType::PLAYER1 ? 1 : 2 },
+             { "player1",
+               { { "id", matchup.player1DeckID },
+                 { "fingerprint", player1Fingerprint } } },
+             { "player2",
+               { { "id", matchup.player2DeckID },
+                 { "fingerprint", player2Fingerprint } } },
+             { "sampling", settings } };
+}
+
+EpisodeProvenance EpisodeProvenance::FromJson(const Json& value)
+{
+    try
+    {
+        if (ReadUint32(value, "version") != VERSION)
+        {
+            throw std::invalid_argument(
+                "Unsupported episode provenance version");
+        }
+
+        SelfPlayEpisodeConfig config;
+        config.gameSeed = ReadUint32(value, "game_seed");
+        config.searchSeed = ReadUint32(value, "search_seed");
+        config.startPlayer = ReadUint32(value, "start_player") == 1
+                                 ? PlayerType::PLAYER1
+                                 : PlayerType::PLAYER2;
+
+        auto settings = value.at("sampling");
+
+        if (settings.is_null())
+        {
+            config.matchup = {
+                value.at("player1").at("id").get<std::string>(),
+                value.at("player2").at("id").get<std::string>()
+            };
+        }
+        else
+        {
+            config.matchupIndex = ReadUint32(settings, "index");
+            settings.erase("index");
+            config.matchupSampling = MatchupSampling::FromJson(settings);
+        }
+
+        const auto expected = config.ResolveProvenance();
+
+        if (value != expected.ToJson())
+        {
+            throw std::invalid_argument("Inconsistent episode provenance");
+        }
+
+        return expected;
+    }
+    catch (const Json::exception&)
+    {
+        throw std::invalid_argument("Invalid episode provenance");
+    }
+}
+
 SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
                                          BatchedEvaluator& evaluator)
 {
@@ -158,15 +366,18 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
             "Invalid self-play search or safety limits");
     }
 
+    SelfPlayEpisodeResult result;
+    result.provenance = config.ResolveProvenance();
+
     FixedDeckInformationSet information;
-    information.config = config.matchup.MakeGameConfig(config.startPlayer);
+    information.config =
+        result.provenance.matchup.MakeGameConfig(config.startPlayer);
     information.turnStartDrawsOnly = true;
 
     ReplayGame game(information.config, config.gameSeed);
     Random::engine_type searchSeeds(config.searchSeed);
     std::seed_seq actionSeed{ config.searchSeed, 1u };
     Random::engine_type actionRandom(actionSeed);
-    SelfPlayEpisodeResult result;
 
     std::array<SeatDraws, 2> draws;
     const auto first = config.startPlayer == PlayerType::PLAYER1 ? 0 : 1;

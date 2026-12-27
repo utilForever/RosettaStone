@@ -204,6 +204,7 @@ DOCTEST_TEST_CASE(
     sample.outcome = 0;
 
     SelfPlayEpisodeResult episode{ { PlayState::TIED, PlayState::TIED } };
+    episode.provenance = SelfPlayEpisodeConfig{}.ResolveProvenance();
     episode.decisions.push_back(
         { PlayerType::PLAYER1, PolicySchema::END_TURN, sample });
 

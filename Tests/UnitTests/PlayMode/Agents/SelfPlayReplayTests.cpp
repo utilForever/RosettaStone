@@ -2,8 +2,12 @@
 
 #include "doctest_proxy.hpp"
 
+#include <Rosetta/Common/Fnv1a64.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
+
+#include <nlohmann/json.hpp>
 
 #include <initializer_list>
 #include <limits>
@@ -17,6 +21,7 @@ namespace
 SelfPlayEpisodeResult Episode(std::initializer_list<int> turns)
 {
     SelfPlayEpisodeResult episode{ { PlayState::WON, PlayState::LOST } };
+    episode.provenance = SelfPlayEpisodeConfig{}.ResolveProvenance();
 
     for (const auto turn : turns)
     {
@@ -89,6 +94,9 @@ TEST_CASE("[SelfPlayReplay] - BoundedFifoAndSeededSampling")
     CHECK_NE(batch, replay.SampleBatch(16, 43));
     CHECK(Random::engine() == ambient);
     CHECK_EQ(SelfPlayReplay::DeserializeBatch(batch).size(), 16);
+    CHECK_THROWS_WITH_AS(SelfPlayReplay::DeserializeBatch(batch + 'x'),
+                         "Trailing self-play batch bytes",
+                         std::invalid_argument);
     CHECK_THROWS_AS(replay.SampleBatch(0, 42), std::invalid_argument);
     CHECK_THROWS_AS(
         replay.SampleBatch(std::numeric_limits<std::size_t>::max(), 42),
@@ -99,6 +107,49 @@ TEST_CASE("[SelfPlayReplay] - BoundedFifoAndSeededSampling")
 
     CHECK_EQ(one.GetSize(), 1);
     CHECK(SampleTurns(one) == std::set<int>{ 2 });
+}
+
+TEST_CASE("[SelfPlayReplay] - SampledEpisodePreservesProvenance")
+{
+    const std::string mage = "fixed_deck_mirror_v1";
+    const std::string warrior = "wild_warrior_minions_v1";
+
+    SelfPlayEpisodeConfig config;
+    config.matchupSampling = MatchupSampling{ { mage, warrior }, 1132, false };
+    config.matchupIndex = 4;
+    config.gameSeed = 1081;
+    config.searchSeed = 42;
+    config.startPlayer = PlayerType::PLAYER2;
+    config.evaluation = true;
+    config.searchLimits = { 2, 1 };
+
+    UniformEvaluator evaluator;
+    const auto episode = RunSelfPlayEpisode(config, evaluator);
+
+    REQUIRE_FALSE(episode.truncated);
+    REQUIRE_FALSE(episode.decisions.empty());
+
+    SelfPlayReplay replay(1);
+    const auto bytes = SelfPlayReplay::SerializeEpisode(episode);
+    const auto record = replay.AppendEpisode(bytes);
+
+    CHECK(record.matchup == DeckMatchup{ warrior, mage });
+    CHECK_EQ(record.player1Fingerprint,
+             GetSupportedDeckManifest(warrior).Fingerprint());
+    CHECK_EQ(record.player2Fingerprint,
+             GetSupportedDeckManifest(mage).Fingerprint());
+    CHECK_EQ(record.gameSeed, config.gameSeed);
+    CHECK_EQ(record.searchSeed, config.searchSeed);
+    CHECK_EQ(record.startPlayer, config.startPlayer);
+    REQUIRE(record.sampling.has_value());
+    CHECK(record.sampling->deckIDs == config.matchupSampling->deckIDs);
+    CHECK_EQ(record.sampling->seed, 1132u);
+    CHECK_FALSE(record.sampling->allowMirrors);
+    CHECK_EQ(record.index, config.matchupIndex);
+    CHECK_EQ(record.ToJson().dump(), episode.provenance.ToJson().dump());
+    CHECK_EQ(replay.GetSize(), 1);
+    CHECK_EQ(replay.SampleBatch(1, 42).substr(SelfPlayReplay::HEADER_SIZE),
+             episode.decisions.back().sample.Serialize());
 }
 
 TEST_CASE("[SelfPlayReplay] - RejectsInvalidEpisodesAtomically")
@@ -150,6 +201,14 @@ TEST_CASE("[SelfPlayReplay] - RejectsInvalidEpisodesAtomically")
     {
         episode.decisions.back().sample.policyTarget[0] = 0;
     }
+    SUBCASE("Invalid deck fingerprint")
+    {
+        episode.provenance.player1Fingerprint.clear();
+    }
+    SUBCASE("Invalid starting seat")
+    {
+        episode.provenance.startPlayer = PlayerType::INVALID;
+    }
     SUBCASE("Invalid sample that would be evicted")
     {
         episode.decisions.front().sample.policyTarget[1] = 1;
@@ -158,6 +217,88 @@ TEST_CASE("[SelfPlayReplay] - RejectsInvalidEpisodesAtomically")
     CHECK_THROWS_AS(replay.AppendEpisode(episode), std::invalid_argument);
     CHECK_EQ(replay.GetSize(), 2);
     CHECK_EQ(replay.SampleBatch(16, 42), before);
+}
+
+TEST_CASE("[SelfPlayReplay] - RejectsTransplantedProvenance")
+{
+    const auto first = SelfPlayReplay::SerializeEpisode(Episode({ 1, 2 }));
+    auto other = Episode({ 3, 4 });
+
+    SelfPlayEpisodeConfig config;
+    config.gameSeed = 1082;
+    config.matchup.player2DeckID = "wild_warrior_minions_v1";
+
+    other.provenance = config.ResolveProvenance();
+
+    const auto second = SelfPlayReplay::SerializeEpisode(other);
+
+    SelfPlayReplay replay(2);
+    replay.AppendEpisode(first);
+    replay.AppendEpisode(second);
+
+    const auto before = replay.SampleBatch(16, 42);
+    const auto offset =
+        SelfPlayReplay::HEADER_SIZE + 2 * SelfPlaySample::BYTE_SIZE;
+    const auto swapped = first.substr(0, offset) + second.substr(offset);
+
+    CHECK_THROWS_WITH_AS(replay.AppendEpisode(swapped),
+                         "Invalid episode checksum", std::invalid_argument);
+    CHECK_EQ(replay.SampleBatch(16, 42), before);
+}
+
+TEST_CASE("[SelfPlayReplay] - RejectsInvalidEpisodeTrailersAtomically")
+{
+    SelfPlayReplay replay(1);
+    replay.AppendEpisode(Episode({ 1 }));
+
+    const auto before = replay.SampleBatch(1, 42);
+    auto bytes = SelfPlayReplay::SerializeEpisode(Episode({ 2, 3 }));
+
+    const auto offset =
+        SelfPlayReplay::HEADER_SIZE + 2 * SelfPlaySample::BYTE_SIZE;
+    constexpr auto checksumSize = sizeof(std::uint64_t);
+
+    SUBCASE("Legacy episodes")
+    {
+        SUBCASE("v1 without provenance")
+        {
+            bytes[4] = 1;
+            bytes.resize(offset);
+        }
+        SUBCASE("v2 without checksum")
+        {
+            bytes[4] = 2;
+            bytes.resize(bytes.size() - checksumSize);
+        }
+
+        CHECK_THROWS_WITH_AS(replay.AppendEpisode(bytes),
+                             "Unsupported self-play envelope version",
+                             std::invalid_argument);
+    }
+    SUBCASE("Missing checksum after complete samples")
+    {
+        bytes.resize(offset);
+        CHECK_THROWS_WITH_AS(replay.AppendEpisode(bytes),
+                             "Missing episode checksum", std::invalid_argument);
+    }
+    SUBCASE("Malformed provenance with a valid checksum")
+    {
+        // Recompute the checksum so the parser sees the missing closing brace.
+        bytes.resize(bytes.size() - checksumSize - 1);
+
+        const auto checksum = Fnv1a64(bytes);
+
+        for (std::size_t i = 0; i < checksumSize; ++i)
+        {
+            bytes.push_back(static_cast<char>((checksum >> (8 * i)) & 0xff));
+        }
+
+        CHECK_THROWS_WITH_AS(replay.AppendEpisode(bytes),
+                             "Invalid episode provenance trailer",
+                             std::invalid_argument);
+    }
+
+    CHECK_EQ(replay.SampleBatch(1, 42), before);
 }
 
 TEST_CASE("[SelfPlayReplay] - FramingVersionsAndInterruptedWrites")
@@ -169,8 +310,12 @@ TEST_CASE("[SelfPlayReplay] - FramingVersionsAndInterruptedWrites")
     const auto episode = Episode({ 2, 3 });
     auto bytes = SelfPlayReplay::SerializeEpisode(episode);
 
-    CHECK_EQ(bytes.size(),
-             SelfPlayReplay::HEADER_SIZE + 2 * SelfPlaySample::BYTE_SIZE);
+    const auto offset =
+        SelfPlayReplay::HEADER_SIZE + 2 * SelfPlaySample::BYTE_SIZE;
+    constexpr auto checksumSize = sizeof(std::uint64_t);
+
+    CHECK_EQ(bytes.substr(offset, bytes.size() - offset - checksumSize),
+             episode.provenance.ToJson().dump());
     CHECK_EQ(
         bytes.substr(SelfPlayReplay::HEADER_SIZE, SelfPlaySample::BYTE_SIZE),
         episode.decisions.front().sample.Serialize());
@@ -179,9 +324,21 @@ TEST_CASE("[SelfPlayReplay] - FramingVersionsAndInterruptedWrites")
     {
         bytes.resize(8);
     }
-    SUBCASE("Partial last sample")
+    SUBCASE("Partial provenance")
+    {
+        bytes.resize(bytes.size() - checksumSize - 1);
+    }
+    SUBCASE("Partial checksum")
     {
         bytes.pop_back();
+    }
+    SUBCASE("Incorrect checksum")
+    {
+        bytes.back() ^= 1;
+    }
+    SUBCASE("Partial last sample")
+    {
+        bytes.resize(offset - 1);
     }
     SUBCASE("Missing whole last sample")
     {
@@ -197,7 +354,7 @@ TEST_CASE("[SelfPlayReplay] - FramingVersionsAndInterruptedWrites")
     }
     SUBCASE("Unknown envelope version")
     {
-        bytes[4] = 2;
+        bytes[4] = 4;
     }
     SUBCASE("Zero records")
     {

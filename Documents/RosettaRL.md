@@ -127,7 +127,7 @@ The C++ CLI and Python runners accept the same optional `matchup` field in [iter
 
 Supply exactly two [built-in IDs](#supported-deck-manifests), one per seat. Swap the IDs to reverse the matchup or repeat either ID for a mirror. The iteration and arena runners reject unknown IDs before changing Torch settings or creating output directories. Both manifests must pass validation and share a format. Each deck stays in its assigned seat even when the starting player changes or the arena swaps evaluators.
 
-Omit `matchup` or set it to `null` to keep the original Mage mirror and the existing v1 output. Explicit choices appear in `config.matchup` in the iteration manifest and arena report.
+Omit both `matchup` and `matchup_sampling` or set them to `null` to keep the original Mage mirror. Explicit choices appear in `config.matchup` in the iteration manifest and arena report.
 
 In C++, [SelfPlayEpisodeConfig](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) and [ArenaConfig](../Includes/Rosetta/PlayMode/Agents/Arena.hpp) share the same `DeckMatchup`.
 
@@ -143,11 +143,45 @@ arena.seeds = { { 1082, 42 } };
 
 To replay an episode, initialize `ReplayGame` with `decks.MakeGameConfig(episode.startPlayer)` and `episode.gameSeed`, then apply the [recorded decisions](../Tests/UnitTests/PlayMode/Agents/SelfPlayEpisodeTests.cpp) in order. To reproduce the decisions from search, keep the seat order, starting player, seeds, search settings and deterministic evaluator fixed within the [same runtime](#c-and-python-training-parity).
 
+### Sampling matchups
+
+Use `matchup_sampling` in an iteration or arena config to sample a uniform ordered pair of decks. A run accepts only one of `matchup` and `matchup_sampling` with a non-null value.
+
+```json
+{
+  "matchup_sampling": {
+    "seed": 1132,
+    "deck_ids": ["fixed_deck_mirror_v1", "wild_warrior_minions_v1"],
+    "allow_mirrors": false
+  }
+}
+```
+
+The uint32 `seed` is required. Omitting `deck_ids` selects all curated decks in registry order. IDs must be unique, supported and share one format. By default, `allow_mirrors` is true and both seats draw independently. When false, the second seat draws from the remaining decks, so the pool needs at least two IDs. Resolved configs record the full ordered list and mirror setting.
+
+The zero-based index counts newly generated episodes or arena seed pairs. Imported replay never advances it. Both games in an arena pair use the same decks. Each index initializes a local `std::mt19937` from `std::seed_seq{seed, index}`. For a draw from `n` decks, discard values at or above the largest multiple of `n` no greater than 2³², then take the remainder modulo `n`. This keeps deck selection independent of game length, shuffles, search and training.
+
+In C++, assign `MatchupSampling{ deckIDs, 1132, false }` to `matchupSampling` on either config. Set `matchupIndex` on individual self-play calls. Inspect `result.provenance` or `arena.games[i].provenance` for the resolved pair.
+
+Python can verify a recorded selection without Torch. Pass `deck_ids` as an ordered sequence such as a list or tuple. `sample_matchup` rejects sets and frozensets because their iteration order can change across processes. Both `seed` and `index` must be integers in the uint32 range. Booleans are invalid for either field.
+
+```python
+from pathlib import Path
+import pyRosetta
+
+replay = pyRosetta.SelfPlayReplay(4096)
+record = replay.append_episode(Path("episode-0.rsep").read_bytes())
+if record["sampling"] is not None:
+    assert pyRosetta.sample_matchup(**record["sampling"]) == (
+        record["player1"]["id"], record["player2"]["id"]
+    )
+```
+
 ## Fixed-deck self-play episodes
 
 [RunSelfPlayEpisode](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) shuffles each deck in its manifest order. Both players keep every opening card and the player going second receives the Coin. `FixedDeckMirrorConfig(startPlayer)` remains equivalent to `DeckMatchup{}.MakeGameConfig(startPlayer)`. The supported decks use deterministic effects and ordinary turn-start draws. Expanding the pool requires reviewing draw tracking, [observation limitations](ObservationSchema.md) and determinization first.
 
-Both initial deck lists are public. At each `MAIN_ACTION`, [information-set search](../Includes/Rosetta/PlayMode/Agents/InformationSetSearch.hpp) samples the unknown cards from each seat's own list, ignoring list order. It fixes the actor's remembered draws and both seats' public reveals. The actual opponent hand, remaining deck orders and game RNG stay outside search. Evaluators receive the v1 observation and legal mask of the player to act in each sampled state. The observation and replay formats are unchanged.
+Both initial deck lists are public. At each `MAIN_ACTION`, [information-set search](../Includes/Rosetta/PlayMode/Agents/InformationSetSearch.hpp) samples the unknown cards from each seat's own list, ignoring list order. It fixes the actor's remembered draws and both seats' public reveals. The actual opponent hand, remaining deck orders and game RNG stay outside search. Evaluators receive the v1 observation and legal mask of the player to act in each sampled state. Episode provenance stays outside the evaluator inputs.
 
 Self-play and arena track draw positions separately for each seat. A play reveals the card in that hand slot. The Coin has no deck position. A turn-start draw into a full hand reveals the newly burned card, and fatigue consumes no draw position. In the reviewed pool, plays, deaths and burns are public. Other mechanics need a visibility review before their graveyard events can be treated as public.
 
@@ -173,7 +207,11 @@ Base `pyRosetta` exposes `serialize_self_play_sample` and `deserialize_self_play
 
 [SelfPlayReplay](../Includes/Rosetta/PlayMode/Agents/SelfPlayReplay.hpp) is a single-threaded FIFO bounded by sample count. It validates a complete episode before insertion, then evicts oldest samples; an oversized episode retains its newest samples. Invalid appends leave the buffer unchanged. Uniform sampling is **with replacement**, so a batch can exceed the replay size; empty replay cannot be sampled.
 
-`.rsep` episodes and `.rsbt` batches contain `RSEP`/`RSBT` magic, little-endian uint32 envelope version 1, a positive uint32 count, then exactly that many unchanged `RSSP` records. Missing records, extra bytes and unsupported versions fail. A batch cannot be appended as an episode. Episode serialization checks completion; the envelope transports training data, not a saved game or proof of play.
+`.rsep` episodes and `.rsbt` batches start with the four-byte magic, a little-endian uint32 version and a positive uint32 count, followed by that many unchanged `RSSP` records. `RSBT` v1 ends after the last record. `RSEP` v3 appends a compact UTF-8 JSON object at byte `12 + count * 26022`, with sorted keys and no trailing newline. The final eight bytes store a little-endian FNV-1a-64 checksum of all preceding bytes (header, records and JSON). This detects accidental corruption and swapped provenance. It cannot authenticate the source.
+
+Provenance v1 records `version`, `game_seed`, `search_seed`, `start_player` (1 or 2), and the `id` and `fingerprint` of `player1` and `player2`. The `sampling` field is null for fixed decks or contains the resolved sampling settings plus `index`. Replay checks both fingerprints and reproduces sampled selections before accepting any rows. Missing records, extra bytes, incompatible versions and stale or inconsistent metadata fail.
+
+Regenerate RSEP v1 and v2 episodes and their iteration manifests before reuse. The current manifest requires `schema_versions.episode` to be 3. Existing v1 samples, batches and model weights remain compatible.
 
 Base `pyRosetta.SelfPlayReplay` exposes the same buffer. Both trainers load `.rsbt` through the shared C++ `ReadTrainingBatch` / Python `load_training_batch`; masks are validated before converting to tensors. Replay has no durable checkpoint or background writer: retain completed episode files and pass them to the next iteration.
 
@@ -246,7 +284,7 @@ Paths resolve relative to the config file, resolving symlinks before `..`. Unkno
 | Fields                                                                        | Defaults                                                          |
 | ----------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `best_model`, `replay_episodes`                                               | `null` (seeded initialization), `[]` (ordered completed episodes) |
-| `matchup`                                                                     | `null` (Mage mirror)                                              |
+| `matchup`, `matchup_sampling`                                                 | `null`, `null` (Mage mirror)                                      |
 | `episodes`, `replay_capacity`, `batch_size`, `training_steps`                 | `1`, `4096`, `32`, `1`                                            |
 | `game_seed`, `search_seed`, `replay_seed`, `training_seed`                    | `1081`, `42`, `1081`, `1081`                                      |
 | `simulations`, `max_depth`, `max_decisions`, `exploration`                    | `32`, `8`, `512`, `1.0`                                           |
@@ -255,6 +293,10 @@ Paths resolve relative to the config file, resolving symlinks before `..`. Unkno
 Counts are positive integers except `temperature_turns`, which may be zero. Seeds and their per-episode/per-batch increments must fit uint32. Exploration and temperature are finite and nonnegative. A supplied missing/invalid `best_model` is an error. Player 1 starts every episode of the [selected matchup](#selecting-a-matchup). The example favors smoke speed. Defaults use deeper search and exploration. Exact validation lives in [TrainingIteration.cpp](../Extensions/RosettaRL/TrainingIteration.cpp).
 
 The runner snapshots `initial.pt`, generates complete episodes, rebuilds bounded replay, samples batches and trains `candidate.pt`. It validates the candidate before publishing `manifest.json` with `status: "candidate_ready"`, resolved paths/config, schema versions, seeds, replay size and final pre-update losses. Custom Python callbacks must write the shared candidate format and return finite `(policy, value, total)` losses. A weights file alone does not indicate success; consume the published manifest and validate weights when loading.
+
+The runner validates every imported episode before setting Torch threads, seeding the generator or creating a model. Manifest v2 pairs `episode_provenance[i]` with `episodes[i]`, listing imports in input order before new episodes. The `episode_seeds` list covers only newly generated games.
+
+The runner records `episode_provenance_checksum` as an unsigned 64-bit integer. It computes FNV-1a-64 over the compact UTF-8 JSON array `[episodes, episode_provenance]` with sorted object keys, unescaped Unicode and no trailing newline. This binds each recorded path to its metadata even after the original file is archived.
 
 New files stage in `output_dir.pending`, then publish by directory rename. Exceptions remove owned staging; crashes may leave it behind. Existing best weights, episodes and manifests remain read-only. Carry forward a successful manifest's `episodes` as `replay_episodes` and the separately evaluated best as `best_model`. Iterations never auto-promote.
 
@@ -281,9 +323,9 @@ build/rl-python/bin/RosettaRL arena arena.json > arena-result.json
 
 `seeds` is required and nonempty; each entry has exactly two uint32 seeds. Other defaults match the example except both models default to `null`, selecting uniform legal priors and zero leaf value. Supplied models must be shared float32 weights. `start_player` is 1 or 2; search limits follow self-play rules. Relative paths use the config directory; unknown fields fail.
 
-Each seed runs the candidate in player 1 then player 2, retaining the [deck assigned to each seat](#selecting-a-matchup), starting player, shuffles and shared search budget. Each actor uses its own evaluator throughout search, including simulated opponent turns. Noise and sampling are disabled. Inference uses eval/no-grad with CPU autocast temporarily disabled.
+Each seed runs the candidate in player 1 then player 2, retaining the [deck assigned to each seat](#selecting-a-matchup), starting player, shuffles and shared search budget. Each actor uses its own evaluator throughout search, including simulated opponent turns. Root noise and action sampling are disabled. Inference uses eval/no-grad with CPU autocast temporarily disabled.
 
-Reports contain resolved settings, every seed/seat/outcome, and candidate-relative `score = (wins + 0.5 * draws) / games`. The `fixture` field gives the shared deck ID for mirrors or `fixed_deck_matchup_v1` for different decks. Any cutoff fails the run. Arena never modifies weights.
+Arena report v2 contains resolved settings, each game's `provenance`, seed, seat and outcome, and candidate-relative `score = (wins + 0.5 * draws) / games`. The `fixture` field gives the shared deck ID for fixed mirrors, `fixed_deck_matchup_v1` for different fixed decks or `sampled_matchup_v1` for sampled pairs. Any cutoff fails the run. Arena never modifies weights.
 
 ## Safe model promotion
 
@@ -308,6 +350,8 @@ build/rl-python/bin/RosettaRL promote promotion.json
 ```
 
 All fields except `threshold` are required; its default is `0.55` and range `(0.5,1]`. `arena` accepts the evaluation settings above except model paths. The manifest must be published and compatible, with a supported trainer/schema and finite losses. A missing best uses `uniform_policy_v1`; an existing invalid best fails. Paths use the config directory; output and `.pending` must be unused.
+
+Before evaluation, promotion checks the manifest checksum when present, the imported paths against `replay_episodes`, and each newly generated path against the training run's `output_dir/episode-<index>.rsep`. It reconstructs each new matchup from the settings and seeds. For every available episode, promotion verifies the RSEP checksum and compares the file's provenance with the manifest. A missing import requires a valid `episode_provenance_checksum` and valid deck and sampling metadata. Keep the original imports for older v2 manifests that lack the checksum.
 
 The decision directory retains `candidate.pt`, optional `incumbent.pt`, resolved `arena.json`, and `decision.json` with the training manifest, schemas, threshold and all game results. It records revision/dirty status, compiler, platform, Torch version, card-data hashes and CPU float32 execution. Identity is captured at CMake configure time: reconfigure/rebuild after source or card changes and preserve local changes for dirty builds.
 

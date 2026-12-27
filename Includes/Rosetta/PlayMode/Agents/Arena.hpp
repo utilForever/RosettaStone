@@ -23,6 +23,7 @@ struct ArenaConfig
     double exploration = 1.0;
     std::size_t maxDecisions = 512;
     DeckMatchup matchup;
+    std::optional<MatchupSampling> matchupSampling;
 };
 
 struct ArenaGameResult
@@ -32,6 +33,7 @@ struct ArenaGameResult
     //! Terminal outcome from the candidate's perspective.
     PlayState outcome;
     std::size_t decisions;
+    EpisodeProvenance provenance;
 };
 
 struct ArenaResult

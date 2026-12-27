@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Chris Ohk
 
+#include <Rosetta/Common/Fnv1a64.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 
-#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -13,49 +14,61 @@ namespace RosettaStone::PlayMode
 {
 namespace
 {
-void WriteWord(std::string& bytes, std::uint32_t value)
+template <typename UInt>
+void WriteWord(std::string& bytes, UInt value)
 {
-    for (unsigned int shift = 0; shift < 32; shift += 8)
+    for (unsigned int shift = 0; shift < sizeof(UInt) * 8; shift += 8)
     {
         bytes.push_back(static_cast<char>((value >> shift) & 0xff));
     }
 }
 
-std::uint32_t ReadWord(std::string_view& bytes)
+template <typename UInt = std::uint32_t>
+UInt ReadWord(std::string_view& bytes)
 {
-    std::uint32_t value = 0;
+    UInt value = 0;
 
-    for (unsigned int i = 0; i < 4; ++i)
+    for (unsigned int i = 0; i < sizeof(UInt); ++i)
     {
-        value |=
-            static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[i]))
-            << (8 * i);
+        value |= static_cast<UInt>(static_cast<unsigned char>(bytes[i]))
+                 << (8 * i);
     }
 
-    bytes.remove_prefix(4);
+    bytes.remove_prefix(sizeof(UInt));
     return value;
 }
 
-std::string Header(std::string_view magic, std::size_t count)
+std::uint32_t Version(std::string_view magic)
 {
+    return magic == SelfPlayReplay::EPISODE_MAGIC
+               ? SelfPlayReplay::EPISODE_VERSION
+               : SelfPlayReplay::VERSION;
+}
+
+std::string Header(std::string_view magic, std::size_t count,
+                   std::size_t trailerSize = 0)
+{
+    const auto available =
+        std::string().max_size() - SelfPlayReplay::HEADER_SIZE;
+
     if (count == 0 || count > std::numeric_limits<std::uint32_t>::max() ||
-        count > (std::string().max_size() - SelfPlayReplay::HEADER_SIZE) /
-                    SelfPlaySample::BYTE_SIZE)
+        trailerSize > available ||
+        count > (available - trailerSize) / SelfPlaySample::BYTE_SIZE)
     {
         throw std::invalid_argument("Invalid self-play record count");
     }
 
     std::string bytes(magic);
     bytes.reserve(SelfPlayReplay::HEADER_SIZE +
-                  count * SelfPlaySample::BYTE_SIZE);
+                  count * SelfPlaySample::BYTE_SIZE + trailerSize);
 
-    WriteWord(bytes, SelfPlayReplay::VERSION);
+    WriteWord(bytes, Version(magic));
     WriteWord(bytes, static_cast<std::uint32_t>(count));
 
     return bytes;
 }
 
-std::vector<SelfPlaySample> ReadSamples(std::string_view bytes,
+std::vector<SelfPlaySample> ReadSamples(std::string_view& bytes,
                                         std::string_view magic)
 {
     if (bytes.size() < SelfPlayReplay::HEADER_SIZE || !bytes.starts_with(magic))
@@ -65,15 +78,14 @@ std::vector<SelfPlaySample> ReadSamples(std::string_view bytes,
 
     bytes.remove_prefix(magic.size());
 
-    if (ReadWord(bytes) != SelfPlayReplay::VERSION)
+    if (ReadWord(bytes) != Version(magic))
     {
         throw std::invalid_argument("Unsupported self-play envelope version");
     }
 
     const auto count = ReadWord(bytes);
 
-    if (count == 0 || bytes.size() % SelfPlaySample::BYTE_SIZE != 0 ||
-        bytes.size() / SelfPlaySample::BYTE_SIZE != count)
+    if (count == 0 || count > bytes.size() / SelfPlaySample::BYTE_SIZE)
     {
         throw std::invalid_argument("Incomplete self-play records");
     }
@@ -81,7 +93,7 @@ std::vector<SelfPlaySample> ReadSamples(std::string_view bytes,
     std::vector<SelfPlaySample> samples;
     samples.reserve(count);
 
-    while (!bytes.empty())
+    for (std::uint32_t i = 0; i < count; ++i)
     {
         samples.push_back(SelfPlaySample::Deserialize(
             bytes.substr(0, SelfPlaySample::BYTE_SIZE)));
@@ -123,7 +135,13 @@ std::string SelfPlayReplay::SerializeEpisode(
         throw std::invalid_argument("Replay requires a completed episode");
     }
 
-    auto bytes = Header(EPISODE_MAGIC, episode.decisions.size());
+    const auto provenance = episode.provenance.ToJson();
+
+    EpisodeProvenance::FromJson(provenance);
+
+    const auto trailer = provenance.dump();
+    auto bytes = Header(EPISODE_MAGIC, episode.decisions.size(),
+                        trailer.size() + sizeof(std::uint64_t));
 
     for (const auto& decision : episode.decisions)
     {
@@ -149,6 +167,9 @@ std::string SelfPlayReplay::SerializeEpisode(
         bytes += decision.sample.Serialize();
     }
 
+    bytes += trailer;
+    WriteWord(bytes, Fnv1a64(bytes));
+
     return bytes;
 }
 
@@ -157,9 +178,36 @@ void SelfPlayReplay::AppendEpisode(const SelfPlayEpisodeResult& episode)
     AppendEpisode(SerializeEpisode(episode));
 }
 
-void SelfPlayReplay::AppendEpisode(std::string_view bytes)
+EpisodeProvenance SelfPlayReplay::AppendEpisode(std::string_view bytes)
 {
+    const auto episode = bytes;
     const auto samples = ReadSamples(bytes, EPISODE_MAGIC);
+    constexpr auto checksumSize = sizeof(std::uint64_t);
+
+    if (bytes.size() < checksumSize)
+    {
+        throw std::invalid_argument("Missing episode checksum");
+    }
+
+    bytes.remove_suffix(checksumSize);
+
+    const auto checksumOffset = episode.size() - checksumSize;
+    auto checksum = episode.substr(checksumOffset);
+
+    if (ReadWord<std::uint64_t>(checksum) !=
+        Fnv1a64(episode.substr(0, checksumOffset)))
+    {
+        throw std::invalid_argument("Invalid episode checksum");
+    }
+
+    const auto value = nlohmann::json::parse(bytes, nullptr, false);
+
+    if (value.is_discarded() || value.dump() != bytes)
+    {
+        throw std::invalid_argument("Invalid episode provenance trailer");
+    }
+
+    auto provenance = EpisodeProvenance::FromJson(value);
     const auto added = std::min(m_capacity, samples.size());
     const auto retained = std::min(m_samples.size(), m_capacity - added);
 
@@ -169,6 +217,7 @@ void SelfPlayReplay::AppendEpisode(std::string_view bytes)
     next.insert(next.end(), samples.end() - added, samples.end());
 
     m_samples.swap(next);
+    return provenance;
 }
 
 std::string SelfPlayReplay::SampleBatch(std::size_t batchSize,
@@ -194,6 +243,13 @@ std::string SelfPlayReplay::SampleBatch(std::size_t batchSize,
 std::vector<SelfPlaySample> SelfPlayReplay::DeserializeBatch(
     std::string_view bytes)
 {
-    return ReadSamples(bytes, BATCH_MAGIC);
+    auto samples = ReadSamples(bytes, BATCH_MAGIC);
+
+    if (!bytes.empty())
+    {
+        throw std::invalid_argument("Trailing self-play batch bytes");
+    }
+
+    return samples;
 }
 }  // namespace RosettaStone::PlayMode

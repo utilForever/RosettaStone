@@ -8,6 +8,8 @@
 #include <Rosetta/PlayMode/Tasks/SimpleTasks/ChangeEntityTask.hpp>
 #include <Rosetta/PlayMode/Tasks/SimpleTasks/DrawTask.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -222,6 +224,102 @@ TEST_CASE("[SelfPlayEpisode] - FixedMirrorFixtureAndKeepAllMulligan")
 
         CHECK(actual == expected);
     }
+}
+
+TEST_CASE("[SelfPlayEpisode] - IndexedMatchupSamplingIsIndependentOfPlay")
+{
+    const std::string mage = "fixed_deck_mirror_v1";
+    const std::string warrior = "wild_warrior_minions_v1";
+    const auto ambient = Random::engine();
+    MatchupSampling sampling{ { mage, warrior }, 1132 };
+    const std::array<DeckMatchup, 5> expected{ { { mage, warrior },
+                                                 { mage, warrior },
+                                                 { mage, mage },
+                                                 { warrior, warrior },
+                                                 { warrior, mage } } };
+
+    for (std::uint32_t i = 0; i < expected.size(); ++i)
+    {
+        CHECK(sampling.Sample(i) == expected[i]);
+    }
+
+    CHECK(sampling.Sample(0) == expected.front());
+
+    sampling.seed = 0;
+    CHECK(sampling.Sample(0) != expected.front());
+
+    sampling.allowMirrors = false;
+    CHECK(sampling.Sample(0) == DeckMatchup{ mage, warrior });
+    CHECK(sampling.Sample(1) == DeckMatchup{ warrior, mage });
+    CHECK(Random::engine() == ambient);
+
+    for (const auto& ids : std::vector<std::vector<std::string>>{
+             {}, { mage }, { mage, mage }, { warrior, mage, "unknown" } })
+    {
+        sampling.deckIDs = ids;
+        CHECK_THROWS_AS(sampling.Sample(0), std::invalid_argument);
+    }
+}
+
+TEST_CASE("[SelfPlayEpisode] - RejectsInvalidSampledProvenance")
+{
+    SelfPlayEpisodeConfig config;
+    config.matchupSampling =
+        MatchupSampling{ { "fixed_deck_mirror_v1", "wild_warrior_minions_v1" },
+                         1132 };
+
+    auto record = config.ResolveProvenance().ToJson();
+
+    SUBCASE("Unsupported provenance version")
+    {
+        record["version"] = EpisodeProvenance::VERSION + 1;
+    }
+    SUBCASE("Missing game seed")
+    {
+        record.erase("game_seed");
+    }
+    SUBCASE("Negative search seed")
+    {
+        record["search_seed"] = -1;
+    }
+    SUBCASE("Sampling seed outside uint32")
+    {
+        record["sampling"]["seed"] = std::uint64_t{ 1 } << 32;
+    }
+    SUBCASE("Boolean index")
+    {
+        record["sampling"]["index"] = true;
+    }
+    SUBCASE("Non-boolean mirror setting")
+    {
+        record["sampling"]["allow_mirrors"] = 1;
+    }
+    SUBCASE("Non-string deck ID")
+    {
+        record["sampling"]["deck_ids"][0] = 42;
+    }
+    SUBCASE("Index selects a different pair")
+    {
+        record["sampling"]["index"] = 2;
+    }
+    SUBCASE("Stale deck fingerprint")
+    {
+        record["player2"]["fingerprint"] = record["player1"]["fingerprint"];
+    }
+
+    CHECK_THROWS_AS(EpisodeProvenance::FromJson(record), std::invalid_argument);
+}
+
+TEST_CASE("[SelfPlayEpisode] - RejectsConflictingMatchupSettings")
+{
+    SelfPlayEpisodeConfig config;
+    config.matchup.player2DeckID = "wild_warrior_minions_v1";
+    config.matchupSampling =
+        MatchupSampling{ { "fixed_deck_mirror_v1" }, 1132 };
+
+    CHECK_THROWS_WITH_AS(config.ResolveProvenance(),
+                         "Cannot combine fixed and sampled matchups",
+                         std::invalid_argument);
 }
 
 TEST_CASE("[SelfPlayEpisode] - DeterministicUniformEpisode")

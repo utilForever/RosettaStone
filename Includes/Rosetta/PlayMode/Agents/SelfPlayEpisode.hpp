@@ -6,7 +6,12 @@
 #include <Rosetta/PlayMode/Agents/InformationSetSearch.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
 
+#include <nlohmann/json_fwd.hpp>
+
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace RosettaStone::PlayMode
 {
@@ -15,6 +20,8 @@ struct DeckMatchup
 {
     std::string player1DeckID = "fixed_deck_mirror_v1";
     std::string player2DeckID = "fixed_deck_mirror_v1";
+
+    bool operator==(const DeckMatchup&) const = default;
 
     //! Validates both manifests and requires a common format and concrete
     //! starting seat. Both decks shuffle and keep every opening card.
@@ -26,6 +33,38 @@ struct DeckMatchup
 //! Initializes card data on first use.
 //! Only PLAYER1 and PLAYER2 are accepted as the starting seat.
 GameConfig FixedDeckMirrorConfig(PlayerType startPlayer);
+
+//! Uniform ordered pairs from a nonempty, ordered set of supported decks.
+struct MatchupSampling
+{
+    std::vector<std::string> deckIDs;
+    std::uint32_t seed = 0;
+    bool allowMirrors = true;
+
+    void Validate() const;
+    //! Random access by zero-based episode or arena pair, independent of play.
+    DeckMatchup Sample(std::uint32_t index) const;
+    nlohmann::json ToJson() const;
+    static MatchupSampling FromJson(const nlohmann::json& settings);
+};
+
+struct EpisodeProvenance
+{
+    static constexpr std::uint32_t VERSION = 1;
+
+    DeckMatchup matchup;
+    std::string player1Fingerprint;
+    std::string player2Fingerprint;
+    std::uint32_t gameSeed = 0;
+    std::uint32_t searchSeed = 0;
+    PlayerType startPlayer = PlayerType::PLAYER1;
+    std::optional<MatchupSampling> sampling;
+    std::uint32_t index = 0;
+
+    nlohmann::json ToJson() const;
+    //! Recomputes the sampled pair and both fingerprints before accepting it.
+    static EpisodeProvenance FromJson(const nlohmann::json& value);
+};
 
 struct SelfPlayEpisodeConfig
 {
@@ -43,6 +82,10 @@ struct SelfPlayEpisodeConfig
     double temperature = 1.0;
     std::size_t temperatureTurns = 30;
     DeckMatchup matchup;
+    std::optional<MatchupSampling> matchupSampling;
+    std::uint32_t matchupIndex = 0;
+
+    EpisodeProvenance ResolveProvenance() const;
 };
 
 //! The seat and policy index belong to the state before applying the action.
@@ -61,6 +104,7 @@ struct SelfPlayEpisodeResult
     //! One entry per applied decision, in order. On a cutoff, samples remain
     //! pending (NaN outcome) and cannot be serialized for training.
     std::vector<SelfPlayDecision> decisions;
+    EpisodeProvenance provenance;
 };
 
 //! Runs the configured matchup with fresh information-set PUCT per decision.
