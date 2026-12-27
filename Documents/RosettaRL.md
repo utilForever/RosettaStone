@@ -45,7 +45,7 @@ On **Windows**, activate the virtual environment through `Scripts`, install CPU 
 | Training frontends                    | Batch iteration, optimizer updates and reporting; both call the shared C++ operations                      | [NativeTrainer.hpp](../Extensions/RosettaRL/Includes/RosettaRL/NativeTrainer.hpp), [rosetta_rl_trainer.py](../Extensions/RosettaRL/Python/rosetta_rl_trainer.py)                                                                                                  |
 | Workflow orchestration                | JSON/path validation, seeds, replay assembly, candidate validation, arena and promotion                    | [TrainingIteration.hpp](../Extensions/RosettaRL/Includes/RosettaRL/TrainingIteration.hpp), [ArtifactUtils.hpp](../Extensions/RosettaRL/Includes/RosettaRL/ArtifactUtils.hpp), [ModelPromotion.hpp](../Extensions/RosettaRL/Includes/RosettaRL/ModelPromotion.hpp) |
 
-The optional library also packages the native frontend and orchestration. Torch dependencies stay in `Extensions/RosettaRL`; no optional library is linked back into the core. Deck/game rules belong in the core, tensor/model rules in the shared C++ model, and run configuration in orchestration. The current fixture remains fixed; there is no multi-deck configuration API yet. Existing C++ callers may continue including `NativeTrainer.hpp` for the shared training operations.
+The optional library also packages the native frontend and orchestration. Torch dependencies stay in `Extensions/RosettaRL`; no optional library is linked back into the core. Deck/game rules belong in the core, tensor/model rules in the shared C++ model, and run configuration in orchestration. Existing C++ callers may continue including `NativeTrainer.hpp` for the shared training operations.
 
 ## Policy-value model
 
@@ -110,11 +110,42 @@ The editor and decoder share a 40-card capacity (`MAX_EDITABLE_DECK_SIZE` in C++
 
 The decoder rejects truncated variable-length integers and values outside the nonnegative C++ `int` range. Each card group must fit in the remaining capacity. For example, after one single card, at most 19 pairs can follow. The decoder checks explicit copy counts as it reads them and checks the final list for excess cards and conflicting size modifiers. Incomplete lists are allowed. Invalid imports raise `std::runtime_error` (Python `RuntimeError`).
 
-The console checks each deck through `GameConfig::MakeStartingDeck()`. Self-play and arena still use the original mirror. Selecting separate manifests for each seat belongs to [#1130](https://github.com/utilForever/RosettaStone/issues/1130).
+The console checks each deck through `GameConfig::MakeStartingDeck()`.
+
+## Selecting a matchup
+
+The C++ CLI and Python runners accept the same optional `matchup` field in [iteration](#one-alphazero-training-iteration) and [arena](#paired-seat-arena-evaluation) configs. For example, add this field to either config to give player 1 the Mage deck and player 2 the Warrior deck.
+
+```json
+{
+  "matchup": {
+    "player1": "fixed_deck_mirror_v1",
+    "player2": "wild_warrior_minions_v1"
+  }
+}
+```
+
+Supply exactly two [built-in IDs](#supported-deck-manifests), one per seat. Swap the IDs to reverse the matchup or repeat either ID for a mirror. The iteration and arena runners reject unknown IDs before changing Torch settings or creating output directories. Both manifests must pass validation and share a format. Each deck stays in its assigned seat even when the starting player changes or the arena swaps evaluators.
+
+Omit `matchup` or set it to `null` to keep the original Mage mirror and the existing v1 output. Explicit choices appear in `config.matchup` in the iteration manifest and arena report.
+
+In C++, [SelfPlayEpisodeConfig](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) and [ArenaConfig](../Includes/Rosetta/PlayMode/Agents/Arena.hpp) share the same `DeckMatchup`.
+
+```cpp
+using namespace RosettaStone::PlayMode;
+const DeckMatchup decks{ "fixed_deck_mirror_v1", "wild_warrior_minions_v1" };
+SelfPlayEpisodeConfig episode;
+episode.matchup = decks;
+ArenaConfig arena;
+arena.matchup = decks;
+arena.seeds = { { 1082, 42 } };
+```
+
+To replay an episode, initialize `ReplayGame` with `decks.MakeGameConfig(episode.startPlayer)` and `episode.gameSeed`, then apply the [recorded decisions](../Tests/UnitTests/PlayMode/Agents/SelfPlayEpisodeTests.cpp) in order. To reproduce the decisions from search, keep the seat order, starting player, seeds, search settings and deterministic evaluator fixed within the [same runtime](#c-and-python-training-parity).
 
 ## Fixed-deck self-play episodes
 
-[FixedDeckMirrorConfig and RunSelfPlayEpisode](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) run a Wild Mage mirror using the validated `fixed_deck_mirror_v1` [manifest](../Sources/Rosetta/PlayMode/Decks/DeckManifest.cpp): two copies of each of the original 15 cards. Both seats keep every opening card; the second seat receives the Coin. The fixture uses deterministic effects and ordinary turn-start draws, with no secrets, choices, generated cards, extra draws or hand/deck transformations. Changing decks requires reviewing draw tracking, [observation limitations](ObservationSchema.md) and determinization first.
+[RunSelfPlayEpisode](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) shuffles each deck in its manifest order. Both players keep every opening card and the player going second receives the Coin. `FixedDeckMirrorConfig(startPlayer)` remains equivalent to `DeckMatchup{}.MakeGameConfig(startPlayer)`. The supported decks use deterministic effects and ordinary turn-start draws. Expanding the pool requires reviewing draw tracking, [observation limitations](ObservationSchema.md) and determinization first.
 
 Each `MAIN_ACTION` decision runs fresh information-set PUCT using only the actor's remembered draws and public history. Neither the opponent's private cards nor either remaining deck order enters search. Search, root noise and action sampling have separate random streams; the ambient game RNG is preserved.
 
@@ -207,12 +238,13 @@ Paths resolve relative to the config file, resolving symlinks before `..`. Unkno
 | Fields                                                                        | Defaults                                                          |
 | ----------------------------------------------------------------------------- | ----------------------------------------------------------------- |
 | `best_model`, `replay_episodes`                                               | `null` (seeded initialization), `[]` (ordered completed episodes) |
+| `matchup`                                                                     | `null` (Mage mirror)                                              |
 | `episodes`, `replay_capacity`, `batch_size`, `training_steps`                 | `1`, `4096`, `32`, `1`                                            |
 | `game_seed`, `search_seed`, `replay_seed`, `training_seed`                    | `1081`, `42`, `1081`, `1081`                                      |
 | `simulations`, `max_depth`, `max_decisions`, `exploration`                    | `32`, `8`, `512`, `1.0`                                           |
 | `root_noise_alpha`, `root_noise_fraction`, `temperature`, `temperature_turns` | `0.3`, `0.25`, `1.0`, `30`                                        |
 
-Counts are positive integers except `temperature_turns`, which may be zero. Seeds and their per-episode/per-batch increments must fit uint32; exploration and temperature are finite and nonnegative. A supplied missing/invalid `best_model` is an error. Player 1 starts the fixed mirror. The example favors smoke speed; defaults use deeper search and exploration. Exact validation lives in [TrainingIteration.cpp](../Extensions/RosettaRL/TrainingIteration.cpp).
+Counts are positive integers except `temperature_turns`, which may be zero. Seeds and their per-episode/per-batch increments must fit uint32. Exploration and temperature are finite and nonnegative. A supplied missing/invalid `best_model` is an error. Player 1 starts every episode of the [selected matchup](#selecting-a-matchup). The example favors smoke speed. Defaults use deeper search and exploration. Exact validation lives in [TrainingIteration.cpp](../Extensions/RosettaRL/TrainingIteration.cpp).
 
 The runner snapshots `initial.pt`, generates complete episodes, rebuilds bounded replay, samples batches and trains `candidate.pt`. It validates the candidate before publishing `manifest.json` with `status: "candidate_ready"`, resolved paths/config, schema versions, seeds, replay size and final pre-update losses. Custom Python callbacks must write the shared candidate format and return finite `(policy, value, total)` losses. A weights file alone does not indicate success; consume the published manifest and validate weights when loading.
 
@@ -241,7 +273,9 @@ build/rl-python/bin/RosettaRL arena arena.json > arena-result.json
 
 `seeds` is required and nonempty; each entry has exactly two uint32 seeds. Other defaults match the example except both models default to `null`, selecting uniform legal priors and zero leaf value. Supplied models must be shared float32 weights. `start_player` is 1 or 2; search limits follow self-play rules. Relative paths use the config directory; unknown fields fail.
 
-Each seed runs candidate in player 1 then player 2, retaining the starting player, seeds and shared search budget. Each actor uses its own evaluator throughout search, including simulated opponent turns. Noise and sampling are disabled; inference uses eval/no-grad with CPU autocast temporarily disabled. Reports contain resolved settings, fixture, every seed/seat/outcome, and candidate-relative `score = (wins + 0.5 * draws) / games`. Any cutoff fails the run; unfinished games are never discarded or counted as draws. Arena never modifies weights.
+Each seed runs the candidate in player 1 then player 2, retaining the [deck assigned to each seat](#selecting-a-matchup), starting player, shuffles and shared search budget. Each actor uses its own evaluator throughout search, including simulated opponent turns. Noise and sampling are disabled. Inference uses eval/no-grad with CPU autocast temporarily disabled.
+
+Reports contain resolved settings, every seed/seat/outcome, and candidate-relative `score = (wins + 0.5 * draws) / games`. The `fixture` field gives the shared deck ID for mirrors or `fixed_deck_matchup_v1` for different decks. Any cutoff fails the run. Arena never modifies weights.
 
 ## Safe model promotion
 
