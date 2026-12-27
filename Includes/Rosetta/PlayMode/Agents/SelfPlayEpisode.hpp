@@ -6,7 +6,11 @@
 #include <Rosetta/PlayMode/Agents/InformationSetSearch.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
 
+#include <nlohmann/json_fwd.hpp>
+
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace RosettaStone::PlayMode
 {
@@ -15,6 +19,8 @@ struct DeckMatchup
 {
     std::string player1DeckID = "fixed_deck_mirror_v1";
     std::string player2DeckID = "fixed_deck_mirror_v1";
+
+    bool operator==(const DeckMatchup&) const = default;
 
     //! Validates both manifests and requires a common format and concrete
     //! starting seat. Both decks shuffle and keep every opening card.
@@ -26,6 +32,20 @@ struct DeckMatchup
 //! Initializes card data on first use.
 //! Only PLAYER1 and PLAYER2 are accepted as the starting seat.
 GameConfig FixedDeckMirrorConfig(PlayerType startPlayer);
+
+//! Uniform ordered pairs from a nonempty, ordered set of supported decks.
+struct MatchupSampling
+{
+    std::vector<std::string> deckIDs;
+    std::uint32_t seed = 0;
+    bool allowMirrors = true;
+
+    void Validate() const;
+    //! Random access by zero-based episode or arena pair, independent of play.
+    DeckMatchup Sample(std::uint32_t index) const;
+    nlohmann::json ToJson() const;
+    static MatchupSampling FromJson(const nlohmann::json& settings);
+};
 
 struct SelfPlayEpisodeConfig
 {

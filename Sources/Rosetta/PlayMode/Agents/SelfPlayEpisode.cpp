@@ -6,8 +6,12 @@
 #include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <cmath>
+#include <limits>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +19,21 @@ namespace RosettaStone::PlayMode
 {
 namespace
 {
+using Json = nlohmann::json;
+
+std::uint32_t ReadUint32(const Json& object, const char* key)
+{
+    const auto& value = object.at(key);
+
+    if (!value.is_number_integer() || value < 0 ||
+        value.get<std::uint64_t>() > std::numeric_limits<std::uint32_t>::max())
+    {
+        throw std::invalid_argument(std::string(key) + " must be a uint32");
+    }
+
+    return value.get<std::uint32_t>();
+}
+
 // At the first MAIN_ACTION each seat has drawn four cards. The second
 // player's Coin occupies a hand slot without consuming a draw position.
 struct SeatDraws
@@ -137,6 +156,98 @@ GameConfig DeckMatchup::MakeGameConfig(PlayerType startPlayer) const
 GameConfig FixedDeckMirrorConfig(PlayerType startPlayer)
 {
     return DeckMatchup{}.MakeGameConfig(startPlayer);
+}
+
+void MatchupSampling::Validate() const
+{
+    if (deckIDs.empty() || (!allowMirrors && deckIDs.size() < 2))
+    {
+        throw std::invalid_argument("Too few decks for matchup sampling");
+    }
+
+    std::set<std::string_view> seen;
+    const auto format =
+        GetSupportedDeckManifest(deckIDs.front()).deck.GetFormatType();
+
+    for (const auto& id : deckIDs)
+    {
+        const auto& manifest = GetSupportedDeckManifest(id);
+        manifest.Validate();
+
+        if (!seen.insert(id).second || manifest.deck.GetFormatType() != format)
+        {
+            throw std::invalid_argument(
+                "Matchup sampling requires distinct deck IDs of one format");
+        }
+    }
+}
+
+DeckMatchup MatchupSampling::Sample(std::uint32_t index) const
+{
+    Validate();
+
+    std::seed_seq sequence{ seed, index };
+    std::mt19937 random(sequence);
+
+    // Specify the bounded draw so different standard libraries agree.
+    const auto draw = [&random](std::size_t count) {
+        constexpr std::uint64_t range = std::uint64_t{ 1 } << 32;
+        auto value = random();
+
+        while (value >= range - range % count)
+        {
+            value = random();
+        }
+
+        return value % count;
+    };
+
+    const auto first = draw(deckIDs.size());
+    auto second = draw(allowMirrors ? deckIDs.size() : deckIDs.size() - 1);
+
+    if (!allowMirrors && second >= first)
+    {
+        ++second;
+    }
+
+    return { deckIDs[first], deckIDs[second] };
+}
+
+Json MatchupSampling::ToJson() const
+{
+    return { { "seed", seed },
+             { "deck_ids", deckIDs },
+             { "allow_mirrors", allowMirrors } };
+}
+
+MatchupSampling MatchupSampling::FromJson(const Json& settings)
+{
+    if (!settings.is_object() || settings.size() != 3 ||
+        !settings.contains("seed") || !settings.contains("deck_ids") ||
+        !settings["deck_ids"].is_array() ||
+        !settings.contains("allow_mirrors") ||
+        !settings["allow_mirrors"].is_boolean())
+    {
+        throw std::invalid_argument(
+            "matchup_sampling requires seed, deck_ids and allow_mirrors");
+    }
+
+    MatchupSampling sampling;
+    sampling.seed = ReadUint32(settings, "seed");
+    sampling.allowMirrors = settings["allow_mirrors"].get<bool>();
+
+    for (const auto& id : settings["deck_ids"])
+    {
+        if (!id.is_string())
+        {
+            throw std::invalid_argument("deck_ids must be strings");
+        }
+
+        sampling.deckIDs.push_back(id.get<std::string>());
+    }
+
+    sampling.Validate();
+    return sampling;
 }
 
 SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,

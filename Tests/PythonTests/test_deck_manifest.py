@@ -11,6 +11,36 @@ def mage():
     return pyRosetta.supported_deck_manifest("fixed_deck_mirror_v1")
 
 
+def test_sample_matchup_requires_ordered_decks():
+    ids = ["fixed_deck_mirror_v1", "wild_warrior_minions_v1"]
+    assert pyRosetta.sample_matchup(ids, 1132, 0, False) == tuple(ids)
+    reversed_ids = tuple(reversed(ids))
+    assert pyRosetta.sample_matchup(reversed_ids, 1132, 0, False) == reversed_ids
+    for unordered in (set(ids), frozenset(ids)):
+        with pytest.raises(TypeError):
+            pyRosetta.sample_matchup(unordered, 1132, 0, False)
+
+
+@pytest.mark.parametrize("flag", [False, True])
+def test_sample_matchup_rejects_boolean_seed_and_index(flag):
+    ids = [mage().id]
+    with pytest.raises(TypeError):
+        pyRosetta.sample_matchup(ids, flag, 0)
+    with pytest.raises(TypeError):
+        pyRosetta.sample_matchup(ids, 0, flag)
+
+
+def test_sample_matchup_uint32_boundaries():
+    deck = mage().id
+    for valid in (0, 2**32 - 1):
+        assert pyRosetta.sample_matchup([deck], valid, valid) == (deck, deck)
+    for invalid in (-1, 2**32):
+        with pytest.raises((TypeError, ValueError)):
+            pyRosetta.sample_matchup([deck], invalid, 0)
+        with pytest.raises((TypeError, ValueError)):
+            pyRosetta.sample_matchup([deck], 0, invalid)
+
+
 def test_curated_decks_and_fingerprint_parity():
     manifests = pyRosetta.supported_deck_manifests()
     assert [manifest.id for manifest in manifests] == [

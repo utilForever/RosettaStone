@@ -2,6 +2,7 @@
 
 #include <Python/PlayMode/Agents/SelfPlaySample.hpp>
 #include <Rosetta/Common/DefaultFloatEnvScope.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
 
@@ -233,6 +234,28 @@ float ReadOutcome(pybind11::handle value)
 
 void AddSelfPlaySample(pybind11::module& m)
 {
+    m.def(
+        "sample_matchup",
+        [](const std::vector<std::string>& deckIDs, const pybind11::int_& seed,
+           const pybind11::int_& index, bool allowMirrors) {
+            if (PyBool_Check(seed.ptr()) || PyBool_Check(index.ptr()))
+            {
+                throw pybind11::type_error(
+                    "Matchup seed and index cannot be booleans");
+            }
+
+            const MatchupSampling sampling{ deckIDs,
+                                            ReadInteger<std::uint32_t>(seed),
+                                            allowMirrors };
+            const auto decks =
+                sampling.Sample(ReadInteger<std::uint32_t>(index));
+            return pybind11::make_tuple(decks.player1DeckID,
+                                        decks.player2DeckID);
+        },
+        pybind11::arg("deck_ids").noconvert(), pybind11::arg("seed"),
+        pybind11::arg("index"),
+        pybind11::arg("allow_mirrors").noconvert() = true);
+
     pybind11::class_<SelfPlayReplay>(m, "SelfPlayReplay")
         .def(pybind11::init<std::size_t>(), pybind11::arg("capacity"))
         .def_property_readonly("capacity", &SelfPlayReplay::GetCapacity)
