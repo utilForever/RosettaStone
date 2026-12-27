@@ -15,6 +15,7 @@ namespace RosettaStone::PlayMode
 {
 struct DeckMatchup;
 struct MatchupSampling;
+class SelfPlayReplay;
 }  // namespace RosettaStone::PlayMode
 
 namespace RosettaStone::RL::Utils
@@ -23,6 +24,9 @@ std::string PathText(const std::filesystem::path& path);
 std::filesystem::path Utf8Path(const std::string& text);
 std::filesystem::path ReadPath(const nlohmann::json& value,
                                const std::filesystem::path& base);
+
+nlohmann::json AppendReplayEpisode(PlayMode::SelfPlayReplay& replay,
+                                   const std::filesystem::path& path);
 
 nlohmann::json ReadJson(const std::filesystem::path& path,
                         std::string_view description);

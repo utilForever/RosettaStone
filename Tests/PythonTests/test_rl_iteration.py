@@ -6,6 +6,7 @@ import os
 import struct
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -245,15 +246,34 @@ def test_invalid_trainer_losses_never_publish_candidate(native_run, tmp_path, lo
     assert_preserved(snapshot)
 
 
-def test_invalid_replay_is_rejected_before_training(native_run):
-    root, previous, snapshot = native_run
+@contextmanager
+def unchanged_torch_state():
+    original_threads = torch.get_num_threads()
+    original_rng = torch.get_rng_state()
+    original_dtype = torch.get_default_dtype()
+    try:
+        torch.set_num_threads(2)
+        torch.default_generator.manual_seed(1337)
+        torch.set_default_dtype(torch.float64)
+        rng = torch.get_rng_state()
+        yield
+        assert torch.get_num_threads() == 2
+        assert torch.equal(torch.get_rng_state(), rng)
+        assert torch.get_default_dtype() == torch.float64
+    finally:
+        torch.set_num_threads(original_threads)
+        torch.set_rng_state(original_rng)
+        torch.set_default_dtype(original_dtype)
+
+
+def assert_invalid_replay_rejected(root, previous, data):
     broken = root / "broken.rsep"
-    broken.write_bytes(Path(previous["episodes"][0]).read_bytes()[:-1])
+    broken.write_bytes(data)
     config = write_config(
         root,
         "broken-replay",
         best_model=previous["candidate"],
-        replay_episodes=[str(broken)],
+        replay_episodes=[previous["episodes"][0], str(broken)],
     )
     trained = False
 
@@ -261,11 +281,17 @@ def test_invalid_replay_is_rejected_before_training(native_run):
         nonlocal trained
         trained = True
 
-    with pytest.raises((ValueError, RuntimeError)):
+    with unchanged_torch_state(), pytest.raises((ValueError, RuntimeError)):
         run_training_iteration(config, "python", trainer)
     assert not trained
     assert not (root / "broken-replay").exists()
     assert not (root / "broken-replay.pending").exists()
+
+
+def test_invalid_replay_is_rejected_before_training(native_run):
+    root, previous, snapshot = native_run
+    episode = Path(previous["episodes"][0]).read_bytes()
+    assert_invalid_replay_rejected(root, previous, episode[:-1])
     assert_preserved(snapshot)
 
 
@@ -323,19 +349,10 @@ def test_unknown_deck_leaves_torch_and_output_untouched(tmp_path, seat, invalid_
     config = write_config(
         tmp_path, "invalid", output_dir="new/path/run", matchup=matchup
     )
-    original_threads = torch.get_num_threads()
-    rng = torch.get_rng_state()
-    try:
-        torch.set_num_threads(2)
-        threads = torch.get_num_threads()
+    with unchanged_torch_state():
         with pytest.raises(ValueError, match="Unknown supported deck ID"):
             run_iteration(config)
         assert not (tmp_path / "new").exists()
-        assert torch.get_num_threads() == threads
-        assert torch.equal(torch.get_rng_state(), rng)
-    finally:
-        torch.set_num_threads(original_threads)
-        torch.set_rng_state(rng)
 
 
 def test_best_policy_drives_self_play(native_run, tmp_path):

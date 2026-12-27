@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <iterator>
 
 namespace RosettaStone::RL::Utils
 {
@@ -43,6 +44,21 @@ fs::path ReadPath(const Json& value, const fs::path& base)
     }
 
     return path;
+}
+
+Json AppendReplayEpisode(PlayMode::SelfPlayReplay& replay, const fs::path& path)
+{
+    TORCH_CHECK(fs::is_regular_file(path),
+                "Expected a replay file: ", PathText(path));
+
+    std::ifstream input(path, std::ios::binary);
+    TORCH_CHECK(input.is_open(),
+                "Cannot open replay episode: ", PathText(path));
+
+    const std::string bytes(std::istreambuf_iterator<char>(input), {});
+    TORCH_CHECK(!input.bad(), "Cannot read replay episode: ", PathText(path));
+
+    return replay.AppendEpisode(bytes).ToJson();
 }
 
 Json ReadJson(const fs::path& path, std::string_view description)

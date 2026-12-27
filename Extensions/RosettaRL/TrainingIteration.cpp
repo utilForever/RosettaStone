@@ -14,7 +14,6 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <string>
 
@@ -124,17 +123,6 @@ Json ReadConfig(const fs::path& path)
     return config;
 }
 
-std::string ReadBytes(const fs::path& path)
-{
-    std::ifstream input(path, std::ios::binary);
-    TORCH_CHECK(input.is_open(), "Cannot open replay episode: ", path);
-
-    std::string bytes(std::istreambuf_iterator<char>(input), {});
-    TORCH_CHECK(!input.bad(), "Cannot read replay episode: ", path);
-
-    return bytes;
-}
-
 std::array<double, 3> TrainNative(const fs::path& initialWeights,
                                   const std::vector<fs::path>& batches,
                                   const fs::path& candidate)
@@ -182,6 +170,13 @@ std::filesystem::path RunTrainingIteration(
     TORCH_CHECK(!fs::exists(fs::symlink_status(staging)),
                 "Iteration staging already exists: ", staging);
 
+    SelfPlayReplay replay(config["replay_capacity"].get<std::size_t>());
+
+    for (const auto& path : config["replay_episodes"])
+    {
+        AppendReplayEpisode(replay, Utf8Path(path.get<std::string>()));
+    }
+
     const Float32Default defaultDtype;
     at::set_num_threads(1);
 
@@ -193,13 +188,6 @@ std::filesystem::path RunTrainingIteration(
     if (!config["best_model"].is_null())
     {
         initial->LoadWeights(Utf8Path(config["best_model"].get<std::string>()));
-    }
-
-    SelfPlayReplay replay(config["replay_capacity"].get<std::size_t>());
-
-    for (const auto& path : config["replay_episodes"])
-    {
-        replay.AppendEpisode(ReadBytes(Utf8Path(path.get<std::string>())));
     }
 
     fs::create_directories(output.parent_path());
