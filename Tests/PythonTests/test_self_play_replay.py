@@ -29,8 +29,7 @@ def sample_records(batch):
     size = len(GOLDEN.read_bytes())
     assert len(batch) == HEADER.size + count * size
     return [
-        batch[offset:offset + size]
-        for offset in range(HEADER.size, len(batch), size)
+        batch[offset : offset + size] for offset in range(HEADER.size, len(batch), size)
     ]
 
 
@@ -43,14 +42,18 @@ def test_capacity_eviction_sampling_and_schema():
     with pytest.raises(ValueError):
         replay.sample_batch(1, 1080)
 
-    for turns, expected in [((1, 2), {1, 2}), ((3, 4), {2, 3, 4}),
-                            ((5, 6, 7, 8), {6, 7, 8})]:
+    for turns, expected in [
+        ((1, 2), {1, 2}),
+        ((3, 4), {2, 3, 4}),
+        ((5, 6, 7, 8), {6, 7, 8}),
+    ]:
         replay.append_episode(episode(*turns))
         assert len(replay) == len(expected)
         records = sample_records(replay.sample_batch(64, 1080))
         assert {deserialize_self_play_sample(row)[0][1] for row in records} == expected
-        assert all(struct.unpack_from("<4sIII", row) == (b"RSSP", 1, 1, 1)
-                   for row in records)
+        assert all(
+            struct.unpack_from("<4sIII", row) == (b"RSSP", 1, 1, 1) for row in records
+        )
 
     batch = replay.sample_batch(16, 42)
     assert batch == replay.sample_batch(16, 42)

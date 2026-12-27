@@ -20,8 +20,12 @@ def test_complete_mirror_episode_reaches_both_trainers(tmp_path):
     batch_path = tmp_path / "batch.rsbt"
     reference_path = tmp_path / "reference.pt"
     subprocess.run(
-        [os.environ["ROSETTA_RL_SELF_PLAY_SMOKE"],
-         episode_path, batch_path, reference_path],
+        [
+            os.environ["ROSETTA_RL_SELF_PLAY_SMOKE"],
+            episode_path,
+            batch_path,
+            reference_path,
+        ],
         check=True,
     )
 
@@ -43,8 +47,11 @@ def test_complete_mirror_episode_reaches_both_trainers(tmp_path):
 
     batch = load_training_batch(batch_path)
     reference = torch.jit.load(str(reference_path), map_location="cpu")
-    for actual, expected in zip(batch, (reference.observations, reference.policy,
-                                       reference.outcomes), strict=True):
+    for actual, expected in zip(
+        batch,
+        (reference.observations, reference.policy, reference.outcomes),
+        strict=True,
+    ):
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
     decoded = [deserialize_self_play_sample(row) for row in rows]

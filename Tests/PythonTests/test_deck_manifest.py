@@ -14,9 +14,13 @@ def mage():
 def test_curated_decks_and_fingerprint_parity():
     manifests = pyRosetta.supported_deck_manifests()
     assert [manifest.id for manifest in manifests] == [
-        "fixed_deck_mirror_v1", "wild_warrior_minions_v1"]
+        "fixed_deck_mirror_v1",
+        "wild_warrior_minions_v1",
+    ]
     assert [manifest.fingerprint() for manifest in manifests] == [
-        "fnv1a64:062677ca83ef7642", "fnv1a64:c54e787a7c3eea3a"]
+        "fnv1a64:062677ca83ef7642",
+        "fnv1a64:c54e787a7c3eea3a",
+    ]
     for manifest in manifests:
         assert manifest.validate() is None
         assert not hasattr(manifest, "version")
@@ -28,10 +32,15 @@ def test_curated_decks_and_fingerprint_parity():
         assert deck.unique_num_of_cards() == 15
         assert [card.id for card in deck.cards()] == deck.card_ids()
 
-        canonical = json.dumps([
-            manifest.id, int(deck.format_type()), int(deck.deck_class()),
-            sorted(deck.card(i) for i in range(deck.unique_num_of_cards()))
-        ], separators=(",", ":")).encode("ascii")
+        canonical = json.dumps(
+            [
+                manifest.id,
+                int(deck.format_type()),
+                int(deck.deck_class()),
+                sorted(deck.card(i) for i in range(deck.unique_num_of_cards())),
+            ],
+            separators=(",", ":"),
+        ).encode("ascii")
         fingerprint = 14695981039346656037
         for byte in canonical:
             fingerprint = ((fingerprint ^ byte) * 1099511628211) % (2**64)
@@ -106,13 +115,16 @@ def test_manifest_rechecks_shared_card_metadata(monkeypatch):
             operation()
 
 
-@pytest.mark.parametrize("tag", [
-    pyRosetta.GameTag.SECRET,
-    pyRosetta.GameTag.REBORN,
-    pyRosetta.GameTag.DORMANT,
-    pyRosetta.GameTag.UNTOUCHABLE,
-    pyRosetta.GameTag.SPELLPOWER_NATURE,
-])
+@pytest.mark.parametrize(
+    "tag",
+    [
+        pyRosetta.GameTag.SECRET,
+        pyRosetta.GameTag.REBORN,
+        pyRosetta.GameTag.DORMANT,
+        pyRosetta.GameTag.UNTOUCHABLE,
+        pyRosetta.GameTag.SPELLPOWER_NATURE,
+    ],
+)
 def test_reviewed_card_with_unsupported_mechanic(monkeypatch, tag):
     manifest = mage()
     card = manifest.deck.cards()[0]
@@ -128,7 +140,9 @@ def test_reviewed_card_with_unsupported_mechanic(monkeypatch, tag):
 def test_legal_deck_class_outside_rl_pool():
     manifest = pyRosetta.DeckManifest()
     manifest.id = "custom"
-    manifest.deck = pyRosetta.Deck(pyRosetta.FormatType.WILD, pyRosetta.CardClass.WARLOCK)
+    manifest.deck = pyRosetta.Deck(
+        pyRosetta.FormatType.WILD, pyRosetta.CardClass.WARLOCK
+    )
     source = pyRosetta.supported_deck_manifest("wild_warrior_minions_v1").deck
     for card_id in source.card_ids():
         assert manifest.deck.add_card(card_id, 1)
@@ -138,11 +152,14 @@ def test_legal_deck_class_outside_rl_pool():
             operation()
 
 
-@pytest.mark.parametrize("card_id,count,error", [
-    ("EX1_561", 1, "Unsupported RL deck card: EX1_561"),
-    ("CS2_023", 2, "Unsupported RL deck card: CS2_023"),
-    ("EX1_287", 2, "Unsupported RL deck card: EX1_287"),
-])
+@pytest.mark.parametrize(
+    "card_id,count,error",
+    [
+        ("EX1_561", 1, "Unsupported RL deck card: EX1_561"),
+        ("CS2_023", 2, "Unsupported RL deck card: CS2_023"),
+        ("EX1_287", 2, "Unsupported RL deck card: EX1_287"),
+    ],
+)
 def test_unsupported_cards(card_id, count, error):
     manifest = mage()
     assert manifest.deck.delete_card("CS2_168", count)
@@ -153,10 +170,13 @@ def test_unsupported_cards(card_id, count, error):
             operation()
 
 
-@pytest.mark.parametrize("code,size", [
-    ("AAEBAb+RAwGtigMAAA==", 1),
-    ("AAEBAf0EAkOX7wQTKVqzAb8B2AGhArsC7gT7BIgF4wXsB54J2QraCvkK9QyWDZcNAA==", 40),
-])
+@pytest.mark.parametrize(
+    "code,size",
+    [
+        ("AAEBAb+RAwGtigMAAA==", 1),
+        ("AAEBAf0EAkOX7wQTKVqzAb8B2AGhArsC7gT7BIgF4wXsB54J2QraCvkK9QyWDZcNAA==", 40),
+    ],
+)
 def test_legal_deck_size_outside_rl_support(code, size):
     manifest = mage()
     manifest.deck = pyRosetta.DeckCode.decode(code)

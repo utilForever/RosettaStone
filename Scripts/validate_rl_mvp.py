@@ -20,15 +20,17 @@ def write_json(path, value):
 
 def run(command):
     start = time.perf_counter()
-    result = subprocess.run(command, check=True, stdout=subprocess.PIPE,
-                            text=True, encoding="utf-8")
+    result = subprocess.run(
+        command, check=True, stdout=subprocess.PIPE, text=True, encoding="utf-8"
+    )
     return result.stdout, time.perf_counter() - start
 
 
 def validate(cli, trainer, root, baseline):
     if not __debug__:
         raise SystemExit(
-            "MVP validation requires assertions; remove -O/-OO and unset PYTHONOPTIMIZE")
+            "MVP validation requires assertions; remove -O/-OO and unset PYTHONOPTIMIZE"
+        )
     root.mkdir(parents=True)  # Never reuse or overwrite a previous experiment.
     iteration = {
         "output_dir": "iteration",
@@ -47,9 +49,13 @@ def validate(cli, trainer, root, baseline):
         "temperature": 0,
     }
     arena = {
-        "seeds": [{"game_seed": (20000 if baseline else 1082) + i,
-                   "search_seed": (30000 if baseline else 42) + i}
-                  for i in range(100 if baseline else 2)],
+        "seeds": [
+            {
+                "game_seed": (20000 if baseline else 1082) + i,
+                "search_seed": (30000 if baseline else 42) + i,
+            }
+            for i in range(100 if baseline else 2)
+        ],
         "simulations": 32 if baseline else 2,
         "max_depth": 8 if baseline else 1,
         "max_decisions": 512,
@@ -57,16 +63,22 @@ def validate(cli, trainer, root, baseline):
         "start_player": 1,
     }
     iteration_path = write_json(root / "iteration.json", iteration)
-    promotion_path = write_json(root / "promotion.json", {
-        "candidate_manifest": "iteration/manifest.json",
-        "best_model": "best.pt",
-        "output_dir": "promotion",
-        "threshold": 0.55,
-        "arena": arena,
-    })
+    promotion_path = write_json(
+        root / "promotion.json",
+        {
+            "candidate_manifest": "iteration/manifest.json",
+            "best_model": "best.pt",
+            "output_dir": "promotion",
+            "threshold": 0.55,
+            "arena": arena,
+        },
+    )
 
-    command = ([cli, "iterate"] if trainer == "cpp"
-               else [sys.executable, "-m", "rosetta_rl_iteration"])
+    command = (
+        [cli, "iterate"]
+        if trainer == "cpp"
+        else [sys.executable, "-m", "rosetta_rl_iteration"]
+    )
     print(f"Running {trainer} self-play, replay and training: {root}", flush=True)
     stdout, iteration_seconds = run([*command, str(iteration_path)])
     manifest_path = Path(stdout.strip())
@@ -77,8 +89,9 @@ def validate(cli, trainer, root, baseline):
     assert manifest["schema_versions"] == dict.fromkeys(
         ("artifact", "model", "observation", "policy", "sample", "replay"), 1)
     assert manifest["losses"]["step"] == iteration["training_steps"]
-    assert all(math.isfinite(manifest["losses"][key])
-               for key in ("policy", "value", "total"))
+    assert all(
+        math.isfinite(manifest["losses"][key]) for key in ("policy", "value", "total")
+    )
     assert manifest["replay_size"] > 0
     assert len(manifest["episodes"]) == iteration["episodes"]
     assert len(manifest["batches"]) == iteration["training_steps"]
@@ -87,22 +100,29 @@ def validate(cli, trainer, root, baseline):
         assert (magic, version) == (b"RSEP", 1) and count > 0
     for path in manifest["batches"]:
         assert struct.unpack_from("<4sII", Path(path).read_bytes()) == (
-            b"RSBT", 1, iteration["batch_size"])
+            b"RSBT",
+            1,
+            iteration["batch_size"],
+        )
     assert not (root / "best.pt").exists()
 
-    print(f"Running {len(arena['seeds']) * 2} paired-seat arena games and promotion",
-          flush=True)
+    print(
+        f"Running {len(arena['seeds']) * 2} paired-seat arena games and promotion",
+        flush=True,
+    )
     stdout, promotion_seconds = run([cli, "promote", str(promotion_path)])
     decision = json.loads(stdout)
     assert decision == json.loads(
-        (root / "promotion" / "decision.json").read_text(encoding="utf-8"))
+        (root / "promotion" / "decision.json").read_text(encoding="utf-8")
+    )
     assert decision["training"] == manifest
     assert decision["incumbent"] == {"id": "uniform_policy_v1", "source": None}
     result = decision["arena"]
     assert result["fixture"] == "fixed_deck_mirror_v1"
     assert result["root_noise"] is False and result["temperature"] == 0
     assert result["config"] == {
-        **arena, "candidate": (root / "promotion" / "candidate.pt").as_posix(),
+        **arena,
+        "candidate": (root / "promotion" / "candidate.pt").as_posix(),
         "incumbent": None,
     }
     games = result["games"]
@@ -148,9 +168,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path, help="Path to the built RosettaRL executable")
     parser.add_argument("--trainer", choices=("cpp", "python"), default="cpp")
-    parser.add_argument("--output", type=Path, help="New directory for retained artifacts")
-    parser.add_argument("--baseline", action="store_true",
-                        help="Run the fixed 200-game acceptance suite instead of smoke")
+    parser.add_argument(
+        "--output", type=Path, help="New directory for retained artifacts"
+    )
+    parser.add_argument(
+        "--baseline",
+        action="store_true",
+        help="Run the fixed 200-game acceptance suite instead of smoke",
+    )
     args = parser.parse_args()
     cli = str(args.cli.resolve(strict=True))
     if args.baseline and args.output is None:

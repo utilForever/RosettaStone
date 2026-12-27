@@ -12,8 +12,10 @@ class MVPValidationTest(unittest.TestCase):
     def test_optimized_python_fails_before_starting_a_run(self):
         script = Path(__file__).resolve().parents[2] / "Scripts/validate_rl_mvp.py"
         for flags, optimize in ((["-O"], None), (["-OO"], None), ([], "1")):
-            with (self.subTest(flags=flags, optimize=optimize),
-                  tempfile.TemporaryDirectory() as directory):
+            with (
+                self.subTest(flags=flags, optimize=optimize),
+                tempfile.TemporaryDirectory() as directory,
+            ):
                 output = Path(directory) / "run"
                 environment = os.environ.copy()
                 environment.pop("PYTHONOPTIMIZE", None)

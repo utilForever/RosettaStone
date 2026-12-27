@@ -33,8 +33,14 @@ def main():
             "training_seed": 1081,
         }
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        result = subprocess.run([cli, "iterate", config_path], cwd=root, check=True,
-                                capture_output=True, text=True, encoding="utf-8")
+        result = subprocess.run(
+            [cli, "iterate", config_path],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
 
         manifest_path = root / "first" / "manifest.json"
         assert Path(result.stdout.strip()) == manifest_path
@@ -43,12 +49,18 @@ def main():
         assert manifest["status"] == "candidate_ready"
         assert manifest["trainer"] == "cpp"
         assert manifest["schema_versions"] == {
-            "artifact": 1, "model": 1, "observation": 1,
-            "policy": 1, "sample": 1, "replay": 1,
+            "artifact": 1,
+            "model": 1,
+            "observation": 1,
+            "policy": 1,
+            "sample": 1,
+            "replay": 1,
         }
         assert manifest["losses"]["step"] == config["training_steps"]
-        assert all(math.isfinite(manifest["losses"][key])
-                   for key in ("policy", "value", "total"))
+        assert all(
+            math.isfinite(manifest["losses"][key])
+            for key in ("policy", "value", "total")
+        )
         assert manifest["episode_seeds"] == [
             {"game_seed": 1081, "search_seed": 42},
             {"game_seed": 1082, "search_seed": 43},
@@ -74,14 +86,22 @@ def main():
             config,  # Reusing an existing output directory is never a resume.
             {**config, "output_dir": "zero", "episodes": 0},
             {**config, "output_dir": "typo", "episode": 1},
-            {**config, "output_dir": "truncated", "max_decisions": 1,
-             "best_model": best, "replay_episodes": replay},
+            {
+                **config,
+                "output_dir": "truncated",
+                "max_decisions": 1,
+                "best_model": best,
+                "replay_episodes": replay,
+            },
         ]
         for failed in failed_configs:
             config_path.write_text(json.dumps(failed), encoding="utf-8")
             result = subprocess.run(
-                [cli, "iterate", config_path], cwd=root,
-                capture_output=True, text=True, errors="replace",
+                [cli, "iterate", config_path],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                errors="replace",
             )
             assert result.returncode > 0, result.stdout + result.stderr
             assert result.stderr, "A failed iteration must report its error"
@@ -95,10 +115,12 @@ def main():
         pending.mkdir()
         sentinel = pending / "keep.txt"
         sentinel.write_text("previous interrupted run", encoding="utf-8")
-        config_path.write_text(json.dumps({**config, "output_dir": "occupied"}),
-                               encoding="utf-8")
-        result = subprocess.run([cli, "iterate", config_path], cwd=root,
-                                capture_output=True)
+        config_path.write_text(
+            json.dumps({**config, "output_dir": "occupied"}), encoding="utf-8"
+        )
+        result = subprocess.run(
+            [cli, "iterate", config_path], cwd=root, capture_output=True
+        )
         assert result.returncode > 0
         assert sentinel.read_text(encoding="utf-8") == "previous interrupted run"
         assert not (root / "occupied").exists()
@@ -106,8 +128,9 @@ def main():
         # Resolve the link before '..' for model, replay and new output paths.
         (root / "first" / "child").mkdir()
         try:
-            (root / "link").symlink_to(root / "first" / "child",
-                                     target_is_directory=True)
+            (root / "link").symlink_to(
+                root / "first" / "child", target_is_directory=True
+            )
         except OSError as error:
             if os.name != "nt" or error.winerror not in (5, 50, 1314):
                 raise
@@ -125,12 +148,19 @@ def main():
             "training_steps": 1,
         }
         config_path.write_text(json.dumps(linked_config), encoding="utf-8")
-        result = subprocess.run([cli, "iterate", config_path], cwd=root,
-                                capture_output=True, text=True, encoding="utf-8")
+        result = subprocess.run(
+            [cli, "iterate", config_path],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
         assert result.returncode == 0, result.stdout + result.stderr
         linked_output = root / "first" / "new parent" / "linked"
         assert Path(result.stdout.strip()) == linked_output / "manifest.json"
-        linked = json.loads((linked_output / "manifest.json").read_text(encoding="utf-8"))
+        linked = json.loads(
+            (linked_output / "manifest.json").read_text(encoding="utf-8")
+        )
         assert linked["config"]["best_model"] == manifest["initial_model"]
         assert linked["episodes"][0] == manifest["episodes"][0]
         assert Path(linked["episodes"][1]).read_bytes() == Path(replay[0]).read_bytes()
