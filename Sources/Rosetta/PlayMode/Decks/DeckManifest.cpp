@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Chris Ohk
 
-#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
+#include <Rosetta/Common/Fnv1a64.hpp>
 #include <Rosetta/PlayMode/Cards/Cards.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 #include <Rosetta/PlayMode/Triggers/MultiTrigger.hpp>
 
 #include <nlohmann/json.hpp>
@@ -164,13 +165,7 @@ std::string DeckManifest::Fingerprint() const
         nlohmann::json{ id, static_cast<int>(deck.GetFormatType()),
                         static_cast<int>(deck.GetClass()), sortedCards }
             .dump();
-    std::uint64_t hash = 14695981039346656037ULL;
-
-    for (const unsigned char byte : canonical)
-    {
-        hash ^= byte;
-        hash *= 1099511628211ULL;
-    }
+    const auto hash = Fnv1a64(canonical);
 
     char digits[16];
     const auto [end, error] =
