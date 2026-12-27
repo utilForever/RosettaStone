@@ -291,9 +291,21 @@ TEST_CASE("[SelfPlayEpisode] - PlaysAndConsecutiveDecisionsKeepDrawKnowledge")
 
 TEST_CASE("[SelfPlayEpisode] - OpponentPrivateDrawsStayUnknownToSearch")
 {
+    DeckMatchup matchup;
+
+    SUBCASE("Mirror")
+    {
+        // Do nothing
+    }
+    SUBCASE("Asymmetric")
+    {
+        matchup.player2DeckID = "wild_warrior_minions_v1";
+    }
+
     for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
     {
         SelfPlayEpisodeConfig config;
+        config.matchup = matchup;
         config.evaluation = true;
         config.gameSeed = 1078;
         config.searchSeed = 42;
@@ -334,6 +346,36 @@ TEST_CASE("[SelfPlayEpisode] - OpponentPrivateDrawsStayUnknownToSearch")
         for (const auto& candidates : openingDraws)
         {
             CHECK_GT(candidates.size(), 1);
+        }
+    }
+}
+
+TEST_CASE("[SelfPlayEpisode] - AsymmetricBurnsRemainPublicThroughFatigue")
+{
+    SelfPlayEpisodeConfig config;
+    config.matchup.player2DeckID = "wild_warrior_minions_v1";
+    config.evaluation = true;
+    config.gameSeed = 1131;
+    config.searchLimits = { 2, 1 };
+
+    for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
+    {
+        config.startPlayer = starter;
+
+        EndTurnRecordingEvaluator evaluator;
+        const auto episode = RunSelfPlayEpisode(config, evaluator);
+
+        // Every subsequent search must reproduce all burns from both seats.
+        REQUIRE_FALSE(episode.truncated);
+        CheckEpisode(config, episode);
+
+        const auto& last = evaluator.observations.back();
+
+        for (const auto& player : last.players)
+        {
+            CHECK_EQ(player[ObservationSchema::HAND_COUNT], MAX_HAND_SIZE);
+            CHECK_EQ(player[ObservationSchema::DECK_COUNT], 0);
+            CHECK_GT(player[ObservationSchema::FATIGUE], 0);
         }
     }
 }
