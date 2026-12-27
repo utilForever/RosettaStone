@@ -165,6 +165,13 @@ def test_reviewed_card_with_unsupported_mechanic(monkeypatch, tag):
     for operation in [manifest.validate, manifest.fingerprint]:
         with pytest.raises(ValueError, match="Unsupported fixed-deck card"):
             operation()
+    with pytest.raises(ValueError, match="Unsupported fixed-deck card"):
+        pyRosetta.sample_matchup([manifest.id], 1132, 0)
+    monkeypatch.undo()
+    assert pyRosetta.sample_matchup([manifest.id], 1132, 0) == (
+        manifest.id,
+        manifest.id,
+    )
 
 
 def test_legal_deck_class_outside_rl_pool():
