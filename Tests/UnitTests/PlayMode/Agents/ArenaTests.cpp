@@ -4,6 +4,7 @@
 
 #include <Rosetta/PlayMode/Agents/Arena.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 
 #include <utility>
 
@@ -62,10 +63,9 @@ TEST_CASE("[Arena] - WinsDrawsLossesAndHalfPointScore")
 
 TEST_CASE("[Arena] - PairedSeedsSwapEvaluatorsWithIdenticalSearchSettings")
 {
-    for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
-    {
-        ArenaConfig config;
-        config.seeds = { { 1082, 42 }, { 1083, 7 } };
+    const auto checkSeats = [](ArenaConfig config, PlayerType starter) {
+        CAPTURE(starter);
+
         config.startPlayer = starter;
         config.searchLimits = { 2, 1 };
         config.exploration = 1.75;
@@ -81,6 +81,10 @@ TEST_CASE("[Arena] - PairedSeedsSwapEvaluatorsWithIdenticalSearchSettings")
         CHECK_EQ(arena.GetDraws(), 0);
         CHECK_EQ(arena.GetScore(), 0.5);
         CHECK_EQ(arena.config.startPlayer, config.startPlayer);
+        CHECK_EQ(arena.config.matchup.player1DeckID,
+                 config.matchup.player1DeckID);
+        CHECK_EQ(arena.config.matchup.player2DeckID,
+                 config.matchup.player2DeckID);
         CHECK_EQ(arena.config.searchLimits.maxSimulations, 2);
         CHECK_EQ(arena.config.searchLimits.maxDepth, 1);
         CHECK_EQ(arena.config.exploration, config.exploration);
@@ -101,6 +105,7 @@ TEST_CASE("[Arena] - PairedSeedsSwapEvaluatorsWithIdenticalSearchSettings")
             episodeConfig.gameSeed = seed.gameSeed;
             episodeConfig.searchSeed = seed.searchSeed;
             episodeConfig.startPlayer = starter;
+            episodeConfig.matchup = config.matchup;
             episodeConfig.searchLimits = config.searchLimits;
             episodeConfig.exploration = config.exploration;
             episodeConfig.maxDecisions = config.maxDecisions;
@@ -149,6 +154,33 @@ TEST_CASE("[Arena] - PairedSeedsSwapEvaluatorsWithIdenticalSearchSettings")
 
         CHECK(candidate.observations == candidateExpected);
         CHECK(incumbent.observations == incumbentExpected);
+    };
+
+    const auto& manifests = GetSupportedDeckManifests();
+
+    for (const auto& first : manifests)
+    {
+        for (const auto& second : manifests)
+        {
+            CAPTURE(first.id);
+            CAPTURE(second.id);
+
+            ArenaConfig config;
+
+            if (first.id == config.matchup.player1DeckID &&
+                second.id == config.matchup.player2DeckID)
+            {
+                config.seeds = { { 1082, 42 }, { 1083, 7 } };
+            }
+            else
+            {
+                config.matchup = { first.id, second.id };
+                config.seeds = { { 1130, 42 } };
+            }
+
+            checkSeats(config, PlayerType::PLAYER1);
+            checkSeats(config, PlayerType::PLAYER2);
+        }
     }
 }
 
@@ -212,6 +244,12 @@ TEST_CASE("[Arena] - RejectsEmptySeedsInvalidLimitsAndUnfinishedGames")
     CHECK_THROWS_AS(RunArena(config, candidate, incumbent), std::runtime_error);
 
     auto invalid = config;
+    invalid.matchup.player2DeckID = "missing";
+
+    CHECK_THROWS_AS(RunArena(invalid, candidate, incumbent),
+                    std::invalid_argument);
+
+    invalid = config;
     invalid.startPlayer = PlayerType::INVALID;
 
     CHECK_THROWS_AS(RunArena(invalid, candidate, incumbent),

@@ -38,6 +38,7 @@ ArenaResult RunArena(const ArenaConfig& config, BatchedEvaluator& candidate,
     }
 
     SelfPlayEpisodeConfig episodeConfig;
+    episodeConfig.matchup = config.matchup;
     episodeConfig.startPlayer = config.startPlayer;
     episodeConfig.searchLimits = config.searchLimits;
     episodeConfig.exploration = config.exploration;
