@@ -17,7 +17,8 @@ from pyRosettaRL import PolicyValueNetwork, run_arena_evaluation
 def write_config(root, **changes):
     config = {
         "seeds": [{"game_seed": 1082, "search_seed": 42}],
-        "simulations": 2, "max_depth": 1,
+        "simulations": 2,
+        "max_depth": 1,
         **changes,
     }
     path = root / "arena.json"
@@ -45,14 +46,22 @@ def test_model_arena_matches_native_uniform_and_repeats(tmp_path):
         finally:
             torch.set_default_dtype(previous_dtype)
 
-        native = subprocess.run([os.environ["ROSETTA_RL_CLI"], "arena", path],
-                                check=True, capture_output=True, text=True,
-                                encoding="utf-8")
+        native = subprocess.run(
+            [os.environ["ROSETTA_RL_CLI"], "arena", path],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
         assert json.loads(native.stdout) == report
         assert json.loads(run_arena_evaluation(path)) == report
         assert report["games"] == baseline["games"]
-        assert (report["wins"], report["draws"], report["losses"],
-                report["score"]) == (1, 0, 1, 0.5)
+        assert (report["wins"], report["draws"], report["losses"], report["score"]) == (
+            1,
+            0,
+            1,
+            0.5,
+        )
         assert Path(report["config"]["candidate"]) == weights.resolve()
         if incumbent:
             assert Path(report["config"]["incumbent"]) == weights.resolve()
@@ -72,8 +81,9 @@ def test_loaded_incumbent_policy_changes_arena_games(tmp_path):
         policy[1 + 10 * 17 * 7 * 4 + 8 * 8 + 9] = 20
     weights = tmp_path / "hero-power.pt"
     model.save_weights(weights)
-    report = json.loads(run_arena_evaluation(
-        write_config(tmp_path, incumbent=weights.name)))
+    report = json.loads(
+        run_arena_evaluation(write_config(tmp_path, incumbent=weights.name))
+    )
     assert (report["wins"], report["draws"], report["losses"]) == (0, 0, 2)
     assert report["score"] == 0
 
@@ -118,13 +128,21 @@ def test_arena_preserves_cpu_autocast_on_success_and_failure(tmp_path):
     assert torch.get_autocast_dtype("cpu") == previous_dtype
 
 
-@pytest.mark.parametrize("changes", [
-    {"seeds": []}, {"start_player": True}, {"max_decisions": 1},
-    {"root_noise_fraction": 0.25}, {"incumbent": "missing.pt"},
-    {"exploration": True}, {"exploration": "1"},
-    {"candidate": ""}, {"candidate": False},
-    {"seeds": [{"game_seed": True, "search_seed": 42}]},
-])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"seeds": []},
+        {"start_player": True},
+        {"max_decisions": 1},
+        {"root_noise_fraction": 0.25},
+        {"incumbent": "missing.pt"},
+        {"exploration": True},
+        {"exploration": "1"},
+        {"candidate": ""},
+        {"candidate": False},
+        {"seeds": [{"game_seed": True, "search_seed": 42}]},
+    ],
+)
 def test_arena_rejects_invalid_or_incomplete_runs(tmp_path, changes):
     path = write_config(tmp_path, **changes)
     with pytest.raises((ValueError, RuntimeError)):

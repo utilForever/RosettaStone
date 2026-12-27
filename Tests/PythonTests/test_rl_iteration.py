@@ -47,12 +47,17 @@ def read_manifest(root, name):
     assert manifest["format_version"] == 1
     assert manifest["status"] == "candidate_ready"
     assert manifest["schema_versions"] == {
-        "artifact": 1, "model": 1, "observation": 1,
-        "policy": 1, "sample": 1, "replay": 1,
+        "artifact": 1,
+        "model": 1,
+        "observation": 1,
+        "policy": 1,
+        "sample": 1,
+        "replay": 1,
     }
     assert manifest["losses"]["step"] == manifest["config"]["training_steps"]
-    assert all(math.isfinite(manifest["losses"][key])
-               for key in ("policy", "value", "total"))
+    assert all(
+        math.isfinite(manifest["losses"][key]) for key in ("policy", "value", "total")
+    )
     assert not (root / f"{name}.pending").exists()
     for key in ("initial_model", "candidate"):
         assert Path(manifest[key]).is_file()
@@ -102,15 +107,19 @@ def test_python_iteration_matches_native_and_repeats(native_run):
 
     # A manifest's fully resolved defaults (including null best_model) are reusable.
     repeated_config = root / "repeat.json"
-    repeated_config.write_text(json.dumps({**native["config"], "output_dir": "repeat"}),
-                               encoding="utf-8")
-    subprocess.run([sys.executable, "-m", "rosetta_rl_iteration", repeated_config],
-                   check=True)
+    repeated_config.write_text(
+        json.dumps({**native["config"], "output_dir": "repeat"}), encoding="utf-8"
+    )
+    subprocess.run(
+        [sys.executable, "-m", "rosetta_rl_iteration", repeated_config], check=True
+    )
     repeated = read_manifest(root, "repeat")
     initial = dict(load_model(best).named_parameters())
     expected = load_model(native["candidate"])
-    assert any(not torch.equal(parameter, initial[name])
-               for name, parameter in expected.named_parameters())
+    assert any(
+        not torch.equal(parameter, initial[name])
+        for name, parameter in expected.named_parameters()
+    )
 
     for actual in (python, repeated):
         assert actual["losses"] == pytest.approx(native["losses"], rel=1e-5, abs=1e-6)
@@ -129,8 +138,9 @@ def test_python_iteration_matches_native_and_repeats(native_run):
             torch.testing.assert_close(parameter, reference, rtol=1e-5, atol=1e-6)
         observations = load_training_batch(actual["batches"][-1])[0]
         with torch.no_grad():
-            for output, reference in zip(candidate(observations),
-                                         expected(observations), strict=True):
+            for output, reference in zip(
+                candidate(observations), expected(observations), strict=True
+            ):
                 torch.testing.assert_close(output, reference, rtol=1e-5, atol=1e-6)
     assert_preserved(snapshot)
 
@@ -138,9 +148,14 @@ def test_python_iteration_matches_native_and_repeats(native_run):
 def test_iteration_retains_ordered_replay_input(native_run):
     root, previous, snapshot = native_run
     name = "재현 반복"
-    config = write_config(root, name, output_dir=f"{name}/",
-                          best_model=previous["candidate"],
-                          replay_episodes=previous["episodes"], replay_capacity=4096)
+    config = write_config(
+        root,
+        name,
+        output_dir=f"{name}/",
+        best_model=previous["candidate"],
+        replay_episodes=previous["episodes"],
+        replay_capacity=4096,
+    )
     previous_dtype = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
     try:
@@ -149,12 +164,16 @@ def test_iteration_retains_ordered_replay_input(native_run):
         torch.set_default_dtype(previous_dtype)
     manifest = read_manifest(root, name)
     assert manifest["episodes"][:-1] == previous["episodes"]
-    counts = [struct.unpack_from("<4sII", Path(path).read_bytes())[2]
-              for path in manifest["episodes"]]
+    counts = [
+        struct.unpack_from("<4sII", Path(path).read_bytes())[2]
+        for path in manifest["episodes"]
+    ]
     assert manifest["replay_size"] == sum(counts)
     assert manifest["config"]["best_model"] == previous["candidate"]
-    assert all(parameter.dtype == torch.float32
-               for parameter in load_model(manifest["candidate"]).parameters())
+    assert all(
+        parameter.dtype == torch.float32
+        for parameter in load_model(manifest["candidate"]).parameters()
+    )
     assert_preserved(snapshot)
 
 
@@ -162,8 +181,12 @@ def test_iteration_retains_ordered_replay_input(native_run):
 def test_failed_trainer_never_publishes_candidate(native_run, failure):
     root, previous, snapshot = native_run
     name = f"failure-{failure}"
-    config = write_config(root, name, best_model=previous["initial_model"],
-                          replay_episodes=previous["episodes"])
+    config = write_config(
+        root,
+        name,
+        best_model=previous["initial_model"],
+        replay_episodes=previous["episodes"],
+    )
 
     def trainer(initial, batches, candidate):
         assert Path(initial).is_file()
@@ -184,12 +207,14 @@ def test_failed_trainer_never_publishes_candidate(native_run, failure):
     assert_preserved(snapshot)
 
 
-@pytest.mark.parametrize("losses", [None, (1.0, float("nan"), 2.0),
-                                  (1.0, 1.0, float("inf"))])
+@pytest.mark.parametrize(
+    "losses", [None, (1.0, float("nan"), 2.0), (1.0, 1.0, float("inf"))]
+)
 def test_invalid_trainer_losses_never_publish_candidate(native_run, tmp_path, losses):
     _, previous, snapshot = native_run
-    config = write_config(tmp_path, "invalid-losses",
-                          best_model=previous["initial_model"])
+    config = write_config(
+        tmp_path, "invalid-losses", best_model=previous["initial_model"]
+    )
 
     def trainer(initial, batches, candidate):
         Path(candidate).write_bytes(Path(initial).read_bytes())
@@ -206,8 +231,12 @@ def test_invalid_replay_is_rejected_before_training(native_run):
     root, previous, snapshot = native_run
     broken = root / "broken.rsep"
     broken.write_bytes(Path(previous["episodes"][0]).read_bytes()[:-1])
-    config = write_config(root, "broken-replay", best_model=previous["candidate"],
-                          replay_episodes=[str(broken)])
+    config = write_config(
+        root,
+        "broken-replay",
+        best_model=previous["candidate"],
+        replay_episodes=[str(broken)],
+    )
     trained = False
 
     def trainer(*args):
@@ -238,15 +267,27 @@ def test_invalid_best_leaves_no_candidate(tmp_path, exists):
         assert not best.exists()
 
 
-@pytest.mark.parametrize("changes", [
-    {"episodes": 0}, {"episodes": True}, {"batch_size": -1},
-    {"training_steps": 1.5}, {"game_seed": 2**32},
-    {"search_seed": -1}, {"unknown_option": 1},
-    {"replay_seed": 2**32 - 1}, {"root_noise_fraction": 2},
-    {"exploration": True}, {"temperature": "1"}, {"root_noise_alpha": 0},
-    {"output_dir": ""}, {"output_dir": None}, {"best_model": False},
-    {"replay_episodes": [None]},
-])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"episodes": 0},
+        {"episodes": True},
+        {"batch_size": -1},
+        {"training_steps": 1.5},
+        {"game_seed": 2**32},
+        {"search_seed": -1},
+        {"unknown_option": 1},
+        {"replay_seed": 2**32 - 1},
+        {"root_noise_fraction": 2},
+        {"exploration": True},
+        {"temperature": "1"},
+        {"root_noise_alpha": 0},
+        {"output_dir": ""},
+        {"output_dir": None},
+        {"best_model": False},
+        {"replay_episodes": [None]},
+    ],
+)
 def test_invalid_configuration_leaves_no_artifacts(tmp_path, changes):
     config = write_config(tmp_path, "invalid", **changes)
     with pytest.raises((ValueError, RuntimeError)):
@@ -281,8 +322,9 @@ def test_best_policy_drives_self_play(native_run, tmp_path):
         best = tmp_path / f"best-{preferred_action}.pt"
         model.save_weights(best)
         name = f"policy-{preferred_action}"
-        run_iteration(write_config(tmp_path, name, best_model=str(best),
-                                   training_steps=1))
+        run_iteration(
+            write_config(tmp_path, name, best_model=str(best), training_steps=1)
+        )
 
         manifest = read_manifest(tmp_path, name)
         episode = Path(manifest["episodes"][0]).read_bytes()
