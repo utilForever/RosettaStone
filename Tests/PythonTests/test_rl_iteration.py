@@ -145,6 +145,22 @@ def test_python_iteration_matches_native_and_repeats(native_run):
     assert_preserved(snapshot)
 
 
+def test_asymmetric_self_play_matches_native(tmp_path):
+    matchup = {"player1": "wild_warrior_minions_v1", "player2": "fixed_deck_mirror_v1"}
+    config = write_config(tmp_path, "native", matchup=matchup)
+    subprocess.run([os.environ["ROSETTA_RL_CLI"], "iterate", config], check=True)
+    run_iteration(write_config(tmp_path, "python", matchup=matchup))
+
+    native = read_manifest(tmp_path, "native")
+    python = read_manifest(tmp_path, "python")
+    assert native["config"]["matchup"] == python["config"]["matchup"] == matchup
+    episode = Path(native["episodes"][0]).read_bytes()
+    assert Path(python["episodes"][0]).read_bytes() == episode
+    # RSEP and RSSP headers precede the first observation. Player 1 starts.
+    opening = struct.unpack_from("<444i", episode, 12 + 12)
+    assert (opening[26], opening[37]) == (7, 637)  # Garrosh, Jaina
+
+
 def test_iteration_retains_ordered_replay_input(native_run):
     root, previous, snapshot = native_run
     name = "재현 반복"
@@ -286,6 +302,8 @@ def test_invalid_best_leaves_no_candidate(tmp_path, exists):
         {"output_dir": None},
         {"best_model": False},
         {"replay_episodes": [None]},
+        {"matchup": {"player1": "fixed_deck_mirror_v1"}},
+        {"matchup": {"player1": "fixed_deck_mirror_v1", "player2": False}},
     ],
 )
 def test_invalid_configuration_leaves_no_artifacts(tmp_path, changes):
@@ -294,6 +312,28 @@ def test_invalid_configuration_leaves_no_artifacts(tmp_path, changes):
         run_iteration(config)
     assert not (tmp_path / "invalid").exists()
     assert not (tmp_path / "invalid.pending").exists()
+
+
+@pytest.mark.parametrize("seat, invalid_id", [("player1", "missing"), ("player2", "")])
+def test_unknown_deck_leaves_torch_and_output_untouched(tmp_path, seat, invalid_id):
+    matchup = {"player1": "fixed_deck_mirror_v1", "player2": "wild_warrior_minions_v1"}
+    matchup[seat] = invalid_id
+    config = write_config(
+        tmp_path, "invalid", output_dir="new/path/run", matchup=matchup
+    )
+    original_threads = torch.get_num_threads()
+    rng = torch.get_rng_state()
+    try:
+        torch.set_num_threads(2)
+        threads = torch.get_num_threads()
+        with pytest.raises(ValueError, match="Unknown supported deck ID"):
+            run_iteration(config)
+        assert not (tmp_path / "new").exists()
+        assert torch.get_num_threads() == threads
+        assert torch.equal(torch.get_rng_state(), rng)
+    finally:
+        torch.set_num_threads(original_threads)
+        torch.set_rng_state(rng)
 
 
 def test_best_policy_drives_self_play(native_run, tmp_path):
