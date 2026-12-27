@@ -70,6 +70,17 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
                 "Missing episode provenance or seeds");
 
     const auto output = ReadPath(config.at("output_dir"), base);
+    const bool hasChecksum = manifest.contains("episode_provenance_checksum");
+
+    if (hasChecksum)
+    {
+        const auto& checksum = manifest.at("episode_provenance_checksum");
+        TORCH_CHECK(checksum.is_number_unsigned() &&
+                        checksum.get<std::uint64_t>() ==
+                            EpisodeProvenanceChecksum(manifest),
+                    "Invalid episode provenance checksum");
+    }
+
     PlayMode::SelfPlayReplay verifier(1);
 
     for (std::size_t i = 0; i < episodes.size(); ++i)
@@ -97,8 +108,10 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
         }
         else if (i < replay.size())
         {
-            TORCH_CHECK(false, "Cannot verify missing replay episode: ",
+            // Imported games cannot be reconstructed from this run's seeds.
+            TORCH_CHECK(hasChecksum, "Cannot verify missing replay episode: ",
                         PathText(path));
+            PlayMode::EpisodeProvenance::FromJson(provenance[i]);
         }
     }
 

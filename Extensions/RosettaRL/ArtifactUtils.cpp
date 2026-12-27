@@ -2,6 +2,7 @@
 
 #include <RosettaRL/ArtifactUtils.hpp>
 
+#include <Rosetta/Common/Fnv1a64.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
@@ -59,6 +60,13 @@ Json AppendReplayEpisode(PlayMode::SelfPlayReplay& replay, const fs::path& path)
     TORCH_CHECK(!input.bad(), "Cannot read replay episode: ", PathText(path));
 
     return replay.AppendEpisode(bytes).ToJson();
+}
+
+std::uint64_t EpisodeProvenanceChecksum(const Json& manifest)
+{
+    return Fnv1a64(Json::array({ manifest.at("episodes"),
+                                 manifest.at("episode_provenance") })
+                       .dump());
 }
 
 Json ReadJson(const fs::path& path, std::string_view description)

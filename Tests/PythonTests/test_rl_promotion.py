@@ -272,11 +272,33 @@ def test_promotes_manifest_produced_by_native_iteration(promotion):
     config["arena"]["matchup_sampling"] = manifest["config"]["matchup_sampling"]
     write_json(path, config)
 
+    # Even a matching manifest checksum cannot excuse a replaced replay file.
     replay.write_bytes(episode(1, provenance={**imported, "game_seed": 78}))
     with pytest.raises(RuntimeError, match="Inconsistent replay episode provenance"):
         run_model_promotion(path)
     assert_no_publication(root, original)
 
+    # With the original archived, the recorded paths and metadata must stay paired.
+    replay.unlink()
+    other = (root / "other.rsep").as_posix()
+    for change in (
+        {
+            "episode_provenance": [
+                {**imported, "game_seed": 78},
+                manifest["episode_provenance"][1],
+            ]
+        },
+        {
+            "episodes": [other, manifest["episodes"][1]],
+            "config": {**manifest["config"], "replay_episodes": [other]},
+        },
+    ):
+        write_json(manifest_path, {**manifest, **change})
+        with pytest.raises(RuntimeError, match="Invalid episode provenance checksum"):
+            run_model_promotion(path)
+        assert_no_publication(root, original)
+
+    write_json(manifest_path, manifest)
     report = json.loads(run_model_promotion(path))
     assert report["training"] == manifest
     first, second = report["arena"]["games"]

@@ -17,6 +17,7 @@ if "ROSETTA_RL_CLI" not in os.environ:
 import torch
 from pyRosetta import supported_deck_manifest
 from pyRosettaRL import PolicyValueNetwork, load_training_batch, run_training_iteration
+from replay_fixture import fnv1a64
 from rosetta_rl_iteration import run_iteration
 
 MAGE = "fixed_deck_mirror_v1"
@@ -77,6 +78,13 @@ def read_manifest(root, name):
         assert Path(manifest[key]).is_file()
     for key in ("episodes", "batches"):
         assert all(Path(item).is_file() for item in manifest[key])
+    encoded = json.dumps(
+        [manifest["episodes"], manifest["episode_provenance"]],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    assert manifest["episode_provenance_checksum"] == fnv1a64(encoded)
     for path, provenance in zip(
         manifest["episodes"], manifest["episode_provenance"], strict=True
     ):

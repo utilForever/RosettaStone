@@ -265,6 +265,8 @@ std::filesystem::path RunTrainingIteration(
         }
 
         manifest["episode_provenance"] = std::move(provenance);
+        manifest["episode_provenance_checksum"] =
+            EpisodeProvenanceChecksum(manifest);
 
         std::vector<fs::path> batches;
         const auto steps = config["training_steps"].get<std::uint32_t>();
