@@ -12,7 +12,7 @@
 
 namespace RosettaStone::PlayMode
 {
-GameConfig FixedDeckMirrorConfig(PlayerType startPlayer)
+GameConfig DeckMatchup::MakeGameConfig(PlayerType startPlayer) const
 {
     if (startPlayer != PlayerType::PLAYER1 &&
         startPlayer != PlayerType::PLAYER2)
@@ -21,22 +21,34 @@ GameConfig FixedDeckMirrorConfig(PlayerType startPlayer)
             "Self-play requires a concrete starting seat");
     }
 
-    const auto& manifest = GetSupportedDeckManifest("fixed_deck_mirror_v1");
-    manifest.Validate();
+    const auto& first = GetSupportedDeckManifest(player1DeckID);
+    const auto& second = GetSupportedDeckManifest(player2DeckID);
 
-    const auto& deck = manifest.deck;
+    first.Validate();
+    second.Validate();
+
+    if (first.deck.GetFormatType() != second.deck.GetFormatType())
+    {
+        throw std::invalid_argument("Matchup decks must share a format");
+    }
 
     GameConfig config;
-    config.formatType = deck.GetFormatType();
+    config.formatType = first.deck.GetFormatType();
     config.startPlayer = startPlayer;
-    config.player1Class = deck.GetClass();
-    config.player2Class = deck.GetClass();
+    config.player1Class = first.deck.GetClass();
+    config.player2Class = second.deck.GetClass();
     config.skipMulligan = true;
     config.doShuffle = true;
     config.doFillDecks = false;
-    config.player1Deck = GameConfig::MakeStartingDeck(deck);
-    config.player2Deck = config.player1Deck;
+    config.player1Deck = GameConfig::MakeStartingDeck(first.deck);
+    config.player2Deck = GameConfig::MakeStartingDeck(second.deck);
+
     return config;
+}
+
+GameConfig FixedDeckMirrorConfig(PlayerType startPlayer)
+{
+    return DeckMatchup{}.MakeGameConfig(startPlayer);
 }
 
 SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
