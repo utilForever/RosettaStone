@@ -272,6 +272,11 @@ def test_promotes_manifest_produced_by_native_iteration(promotion):
     config["arena"]["matchup_sampling"] = manifest["config"]["matchup_sampling"]
     write_json(path, config)
 
+    replay.write_bytes(episode(1, provenance={**imported, "game_seed": 78}))
+    with pytest.raises(RuntimeError, match="Inconsistent replay episode provenance"):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
     report = json.loads(run_model_promotion(path))
     assert report["training"] == manifest
     first, second = report["arena"]["games"]
@@ -357,9 +362,97 @@ def test_incompatible_manifest_schema_never_publishes(promotion, field, version)
 @pytest.mark.parametrize(
     "change",
     [
+        {"version": 2},
+        {"version": 1.0},
+        {"game_seed": 1082},
+        {
+            "player2": {
+                "id": "fixed_deck_mirror_v1",
+                "fingerprint": "fnv1a64:0000000000000000",
+            }
+        },
+    ],
+)
+def test_incompatible_episode_provenance_never_publishes(promotion, change):
+    root, path, _, manifest = promotion
+    original = (root / "best.pt").read_bytes()
+    manifest["episode_provenance"][0].update(change)
+    write_json(root / "manifest.json", manifest)
+    with pytest.raises((ValueError, RuntimeError)):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
+
+@pytest.mark.parametrize(
+    "problem, error",
+    [
+        ("provenance", "Inconsistent replay episode provenance"),
+        ("version_type", "Inconsistent replay episode provenance"),
+        ("checksum", "Invalid episode checksum"),
+        ("missing", "Cannot verify missing replay episode"),
+    ],
+)
+def test_unverified_imported_episode_never_publishes(promotion, problem, error):
+    root, path, _, manifest = promotion
+    original = (root / "best.pt").read_bytes()
+    replay = root / "archived match.rsep"
+    imported = {**manifest["episode_provenance"][0], "game_seed": 77}
+    data = bytearray(episode(1, provenance=imported))
+    if problem == "provenance":
+        imported["game_seed"] = 78  # Valid metadata for a different game.
+    elif problem == "version_type":
+        imported["version"] = 1.0
+    elif problem == "checksum":
+        data[-1] ^= 1
+    if problem != "missing":
+        replay.write_bytes(data)
+    manifest["config"]["replay_episodes"] = [replay.as_posix()]
+    manifest["episodes"].insert(0, replay.as_posix())
+    manifest["episode_provenance"].insert(0, imported)
+    write_json(root / "manifest.json", manifest)
+    with pytest.raises((ValueError, RuntimeError), match=error):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
+
+def test_generated_episode_order_after_imported_replays(promotion):
+    root, path, _, manifest = promotion
+    original = (root / "best.pt").read_bytes()
+    replay = (root / "archived match.rsep").as_posix()
+    manifest["config"].update(episodes=2, replay_episodes=[replay])
+    seed = {"game_seed": 1082, "search_seed": 43}
+    manifest["episode_seeds"].append(seed)
+    first = manifest["episode_provenance"][0]
+    manifest["episode_provenance"] = [
+        {**first, "game_seed": 77},
+        first,
+        {**first, **seed},
+    ]
+    Path(replay).write_bytes(episode(1, provenance=manifest["episode_provenance"][0]))
+    generated = [(root / f"episode-{i}.rsep").as_posix() for i in range(2)]
+
+    other = root.parent / "episode-0.rsep"
+    other.write_bytes(episode(1, provenance=first))
+    for invalid in (generated[::-1], [other.as_posix(), generated[1]]):
+        manifest["episodes"] = [replay, *invalid]
+        write_json(root / "manifest.json", manifest)
+        with pytest.raises(RuntimeError, match="Inconsistent generated episode path"):
+            run_model_promotion(path)
+        assert_no_publication(root, original)
+
+    manifest["episodes"] = [replay, *generated]
+    write_json(root / "manifest.json", manifest)
+    assert json.loads(run_model_promotion(path))["training"] == manifest
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
         {"format_version": 1},
         {"format_version": True},
         {"trainer": "unknown"},
+        {"episode_provenance": []},
+        {"episodes": [None]},
         {"status": "incomplete"},
         {"config": []},
         {"losses": {"step": 0, "policy": 0.1, "value": 0.2, "total": 0.4}},

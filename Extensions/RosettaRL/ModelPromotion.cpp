@@ -4,6 +4,8 @@
 #include <RosettaRL/ArtifactUtils.hpp>
 #include <RosettaRL/ModelPromotion.hpp>
 
+#include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
+
 #include <c10/util/Exception.h>
 #include <torch/version.h>
 #include <nlohmann/json.hpp>
@@ -48,7 +50,83 @@ void CheckOutputAliases(fs::path path, const fs::path& lock)
     }
 }
 
-Json CheckManifest(const Json& manifest)
+void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
+{
+    auto config = manifest.at("config");
+    const auto& episodes = manifest.at("episodes");
+    TORCH_CHECK(manifest.contains("episode_provenance"),
+                "Missing episode provenance");
+
+    const auto& provenance = manifest.at("episode_provenance");
+    const auto& seeds = manifest.at("episode_seeds");
+    const auto& replay = config.at("replay_episodes");
+    constexpr auto maxSeed = std::numeric_limits<std::uint32_t>::max();
+    const auto count = Integer(config, "episodes", 1, maxSeed);
+    TORCH_CHECK(episodes.is_array() && provenance.is_array() &&
+                    replay.is_array() && seeds.is_array() &&
+                    seeds.size() == count &&
+                    episodes.size() == replay.size() + count &&
+                    provenance.size() == episodes.size(),
+                "Missing episode provenance or seeds");
+
+    const auto output = ReadPath(config.at("output_dir"), base);
+    PlayMode::SelfPlayReplay verifier(1);
+
+    for (std::size_t i = 0; i < episodes.size(); ++i)
+    {
+        const auto path = ReadPath(episodes[i], base);
+
+        if (i < replay.size())
+        {
+            TORCH_CHECK(replay[i] == episodes[i],
+                        "Inconsistent replay episode path");
+        }
+        else
+        {
+            const auto index = static_cast<std::uint32_t>(i - replay.size());
+            TORCH_CHECK(path == output / EpisodeFileName(index),
+                        "Inconsistent generated episode path");
+        }
+
+        if (Exists(path))
+        {
+            TORCH_CHECK(
+                AppendReplayEpisode(verifier, path).dump() ==
+                    provenance[i].dump(),
+                "Inconsistent replay episode provenance: ", PathText(path));
+        }
+        else if (i < replay.size())
+        {
+            TORCH_CHECK(false, "Cannot verify missing replay episode: ",
+                        PathText(path));
+        }
+    }
+
+    PlayMode::SelfPlayEpisodeConfig episode;
+    episode.matchup = ReadMatchup(config, episode.matchupSampling);
+
+    const auto gameSeed = Integer(config, "game_seed", 0, maxSeed - count + 1);
+    const auto searchSeed =
+        Integer(config, "search_seed", 0, maxSeed - count + 1);
+
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        const auto index = replay.size() + i;
+
+        episode.matchupIndex = i;
+        episode.gameSeed = static_cast<std::uint32_t>(gameSeed + i);
+        episode.searchSeed = static_cast<std::uint32_t>(searchSeed + i);
+
+        const Json seed = { { "game_seed", episode.gameSeed },
+                            { "search_seed", episode.searchSeed } };
+        TORCH_CHECK(seeds[i].dump() == seed.dump() &&
+                        provenance[index].dump() ==
+                            episode.ResolveProvenance().ToJson().dump(),
+                    "Incompatible episode provenance or seeds");
+    }
+}
+
+Json CheckManifest(const Json& manifest, const fs::path& base)
 {
     const auto versions = SchemaVersions();
     TORCH_CHECK(manifest.at("format_version").is_number_integer() &&
@@ -75,8 +153,9 @@ Json CheckManifest(const Json& manifest)
     const auto& config = manifest.at("config");
     TORCH_CHECK(config.is_object(), "Missing training configuration");
 
-    for (const char* key :
-         { "game_seed", "search_seed", "replay_seed", "training_seed" })
+    CheckEpisodeProvenance(manifest, base);
+
+    for (const char* key : { "replay_seed", "training_seed" })
     {
         Integer(config, key, 0, std::numeric_limits<std::uint64_t>::max());
     }
@@ -130,7 +209,7 @@ std::string RunModelPromotion(const std::filesystem::path& configPath)
     const auto base = fs::absolute(configPath).parent_path();
     const auto manifestPath = ReadPath(config.at("candidate_manifest"), base);
     const auto manifest = ReadJson(manifestPath, "candidate manifest");
-    const auto versions = CheckManifest(manifest);
+    const auto versions = CheckManifest(manifest, manifestPath.parent_path());
     const auto candidate =
         ReadPath(manifest.at("candidate"), manifestPath.parent_path());
     const auto best = ReadPath(config.at("best_model"), base);
