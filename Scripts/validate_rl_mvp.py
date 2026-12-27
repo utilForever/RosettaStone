@@ -26,6 +26,17 @@ def run(command):
     return result.stdout, time.perf_counter() - start
 
 
+def episode_provenance(data):
+    magic, version, count = struct.unpack_from("<4sII", data)
+    assert (magic, version) == (b"RSEP", 3) and count > 0
+    checksum = 14695981039346656037
+    for byte in memoryview(data)[:-8]:
+        checksum = ((checksum ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    if checksum != struct.unpack_from("<Q", data, -8)[0]:
+        raise ValueError("Invalid episode checksum")
+    return json.loads(data[12 + count * 26022 : -8])
+
+
 def validate(cli, trainer, root, baseline):
     if not __debug__:
         raise SystemExit(
@@ -96,8 +107,7 @@ def validate(cli, trainer, root, baseline):
     assert len(manifest["episodes"]) == iteration["episodes"]
     assert len(manifest["batches"]) == iteration["training_steps"]
     for path in manifest["episodes"]:
-        magic, version, count = struct.unpack_from("<4sII", Path(path).read_bytes())
-        assert (magic, version) == (b"RSEP", 3) and count > 0
+        episode_provenance(Path(path).read_bytes())
     for path in manifest["batches"]:
         assert struct.unpack_from("<4sII", Path(path).read_bytes()) == (
             b"RSBT",
