@@ -13,6 +13,9 @@ if "ROSETTA_RL_CLI" not in os.environ:
 import torch
 from pyRosettaRL import PolicyValueNetwork, run_arena_evaluation
 
+MAGE = "fixed_deck_mirror_v1"
+WARRIOR = "wild_warrior_minions_v1"
+
 
 def write_config(root, **changes):
     config = {
@@ -35,7 +38,9 @@ def test_model_arena_matches_native_uniform_and_repeats(tmp_path):
     model.save_weights(weights)
     original = weights.read_bytes()
 
-    baseline = json.loads(run_arena_evaluation(write_config(tmp_path)))
+    baseline = json.loads(run_arena_evaluation(write_config(tmp_path, matchup=None)))
+    assert baseline["fixture"] == MAGE
+    assert "matchup" not in baseline["config"]
     for incumbent in (None, weights.name):
         path = write_config(tmp_path, candidate=weights.name, incumbent=incumbent)
         previous_dtype = torch.get_default_dtype()
@@ -70,7 +75,12 @@ def test_model_arena_matches_native_uniform_and_repeats(tmp_path):
         assert weights.read_bytes() == original
 
 
-def test_loaded_incumbent_policy_changes_arena_games(tmp_path):
+@pytest.mark.parametrize("player1", [MAGE, WARRIOR])
+@pytest.mark.parametrize("player2", [MAGE, WARRIOR])
+@pytest.mark.parametrize("starter", [1, 2])
+def test_loaded_incumbent_policy_changes_arena_games(
+    tmp_path, player1, player2, starter
+):
     model = PolicyValueNetwork()
     with torch.no_grad():
         for parameter in model.parameters():
@@ -81,11 +91,35 @@ def test_loaded_incumbent_policy_changes_arena_games(tmp_path):
         policy[1 + 10 * 17 * 7 * 4 + 8 * 8 + 9] = 20
     weights = tmp_path / "hero-power.pt"
     model.save_weights(weights)
-    report = json.loads(
-        run_arena_evaluation(write_config(tmp_path, incumbent=weights.name))
+    matchup = {"player1": player1, "player2": player2}
+    path = write_config(
+        tmp_path, incumbent=weights.name, matchup=matchup, start_player=starter
     )
-    assert (report["wins"], report["draws"], report["losses"]) == (0, 0, 2)
-    assert report["score"] == 0
+    paired = json.loads(run_arena_evaluation(path))
+    native = subprocess.run(
+        [os.environ["ROSETTA_RL_CLI"], "arena", path],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert json.loads(native.stdout) == paired
+    assert paired["config"]["matchup"] == matchup
+    assert paired["fixture"] == (
+        player1 if player1 == player2 else "fixed_deck_matchup_v1"
+    )
+    # The incumbent wins with Mage's targeted power. With Warrior both pass,
+    # so the starting player wins on fatigue.
+    first, second = paired["games"]
+    assert (first["candidate_seat"], second["candidate_seat"]) == (1, 2)
+    assert first["outcome"] == (
+        "win" if starter == 1 and player2 == WARRIOR else "loss"
+    )
+    assert second["outcome"] == (
+        "win" if starter == 2 and player1 == WARRIOR else "loss"
+    )
+    wins = sum(game["outcome"] == "win" for game in paired["games"])
+    assert (paired["wins"], paired["draws"], paired["losses"]) == (wins, 0, 2 - wins)
+    assert paired["score"] == wins / 2
 
 
 def test_arena_preserves_cpu_autocast_on_success_and_failure(tmp_path):
@@ -141,6 +175,8 @@ def test_arena_preserves_cpu_autocast_on_success_and_failure(tmp_path):
         {"candidate": ""},
         {"candidate": False},
         {"seeds": [{"game_seed": True, "search_seed": 42}]},
+        {"matchup": MAGE},
+        {"matchup": {"player1": MAGE, "player2": WARRIOR, "extra": 1}},
     ],
 )
 def test_arena_rejects_invalid_or_incomplete_runs(tmp_path, changes):
@@ -148,3 +184,17 @@ def test_arena_rejects_invalid_or_incomplete_runs(tmp_path, changes):
     with pytest.raises((ValueError, RuntimeError)):
         run_arena_evaluation(path)
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_arena_rejects_unknown_deck_before_changing_threads(tmp_path):
+    matchup = {"player1": MAGE, "player2": "missing"}
+    path = write_config(tmp_path, matchup=matchup)
+    original_threads = torch.get_num_threads()
+    try:
+        torch.set_num_threads(2)
+        threads = torch.get_num_threads()
+        with pytest.raises(ValueError, match="Unknown supported deck ID"):
+            run_arena_evaluation(path)
+        assert torch.get_num_threads() == threads
+    finally:
+        torch.set_num_threads(original_threads)
