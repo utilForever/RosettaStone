@@ -250,6 +250,103 @@ MatchupSampling MatchupSampling::FromJson(const Json& settings)
     return sampling;
 }
 
+EpisodeProvenance SelfPlayEpisodeConfig::ResolveProvenance() const
+{
+    if (matchupSampling && matchup != DeckMatchup{})
+    {
+        throw std::invalid_argument(
+            "Cannot combine fixed and sampled matchups");
+    }
+
+    const auto decks =
+        matchupSampling ? matchupSampling->Sample(matchupIndex) : matchup;
+    return { decks,
+             GetSupportedDeckManifest(decks.player1DeckID).Fingerprint(),
+             GetSupportedDeckManifest(decks.player2DeckID).Fingerprint(),
+             gameSeed,
+             searchSeed,
+             startPlayer,
+             matchupSampling,
+             matchupSampling ? matchupIndex : 0 };
+}
+
+Json EpisodeProvenance::ToJson() const
+{
+    if (startPlayer != PlayerType::PLAYER1 &&
+        startPlayer != PlayerType::PLAYER2)
+    {
+        throw std::invalid_argument("Invalid episode starting seat");
+    }
+
+    Json settings = nullptr;
+
+    if (sampling)
+    {
+        settings = sampling->ToJson();
+        settings["index"] = index;
+    }
+
+    return { { "version", VERSION },
+             { "game_seed", gameSeed },
+             { "search_seed", searchSeed },
+             { "start_player", startPlayer == PlayerType::PLAYER1 ? 1 : 2 },
+             { "player1",
+               { { "id", matchup.player1DeckID },
+                 { "fingerprint", player1Fingerprint } } },
+             { "player2",
+               { { "id", matchup.player2DeckID },
+                 { "fingerprint", player2Fingerprint } } },
+             { "sampling", settings } };
+}
+
+EpisodeProvenance EpisodeProvenance::FromJson(const Json& value)
+{
+    try
+    {
+        if (ReadUint32(value, "version") != VERSION)
+        {
+            throw std::invalid_argument(
+                "Unsupported episode provenance version");
+        }
+
+        SelfPlayEpisodeConfig config;
+        config.gameSeed = ReadUint32(value, "game_seed");
+        config.searchSeed = ReadUint32(value, "search_seed");
+        config.startPlayer = ReadUint32(value, "start_player") == 1
+                                 ? PlayerType::PLAYER1
+                                 : PlayerType::PLAYER2;
+
+        auto settings = value.at("sampling");
+
+        if (settings.is_null())
+        {
+            config.matchup = {
+                value.at("player1").at("id").get<std::string>(),
+                value.at("player2").at("id").get<std::string>()
+            };
+        }
+        else
+        {
+            config.matchupIndex = ReadUint32(settings, "index");
+            settings.erase("index");
+            config.matchupSampling = MatchupSampling::FromJson(settings);
+        }
+
+        const auto expected = config.ResolveProvenance();
+
+        if (value != expected.ToJson())
+        {
+            throw std::invalid_argument("Inconsistent episode provenance");
+        }
+
+        return expected;
+    }
+    catch (const Json::exception&)
+    {
+        throw std::invalid_argument("Invalid episode provenance");
+    }
+}
+
 SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
                                          BatchedEvaluator& evaluator)
 {
@@ -269,15 +366,18 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
             "Invalid self-play search or safety limits");
     }
 
+    SelfPlayEpisodeResult result;
+    result.provenance = config.ResolveProvenance();
+
     FixedDeckInformationSet information;
-    information.config = config.matchup.MakeGameConfig(config.startPlayer);
+    information.config =
+        result.provenance.matchup.MakeGameConfig(config.startPlayer);
     information.turnStartDrawsOnly = true;
 
     ReplayGame game(information.config, config.gameSeed);
     Random::engine_type searchSeeds(config.searchSeed);
     std::seed_seq actionSeed{ config.searchSeed, 1u };
     Random::engine_type actionRandom(actionSeed);
-    SelfPlayEpisodeResult result;
 
     std::array<SeatDraws, 2> draws;
     const auto first = config.startPlayer == PlayerType::PLAYER1 ? 0 : 1;

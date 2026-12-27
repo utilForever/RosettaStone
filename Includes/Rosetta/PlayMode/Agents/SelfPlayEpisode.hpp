@@ -9,6 +9,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,24 @@ struct MatchupSampling
     static MatchupSampling FromJson(const nlohmann::json& settings);
 };
 
+struct EpisodeProvenance
+{
+    static constexpr std::uint32_t VERSION = 1;
+
+    DeckMatchup matchup;
+    std::string player1Fingerprint;
+    std::string player2Fingerprint;
+    std::uint32_t gameSeed = 0;
+    std::uint32_t searchSeed = 0;
+    PlayerType startPlayer = PlayerType::PLAYER1;
+    std::optional<MatchupSampling> sampling;
+    std::uint32_t index = 0;
+
+    nlohmann::json ToJson() const;
+    //! Recomputes the sampled pair and both fingerprints before accepting it.
+    static EpisodeProvenance FromJson(const nlohmann::json& value);
+};
+
 struct SelfPlayEpisodeConfig
 {
     unsigned int gameSeed = 0;
@@ -63,6 +82,10 @@ struct SelfPlayEpisodeConfig
     double temperature = 1.0;
     std::size_t temperatureTurns = 30;
     DeckMatchup matchup;
+    std::optional<MatchupSampling> matchupSampling;
+    std::uint32_t matchupIndex = 0;
+
+    EpisodeProvenance ResolveProvenance() const;
 };
 
 //! The seat and policy index belong to the state before applying the action.
@@ -81,6 +104,7 @@ struct SelfPlayEpisodeResult
     //! One entry per applied decision, in order. On a cutoff, samples remain
     //! pending (NaN outcome) and cannot be serialized for training.
     std::vector<SelfPlayDecision> decisions;
+    EpisodeProvenance provenance;
 };
 
 //! Runs the configured matchup with fresh information-set PUCT per decision.
