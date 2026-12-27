@@ -14,6 +14,17 @@ if "ROSETTA_RL_CLI" not in os.environ:
 import torch
 from pyRosettaRL import PolicyValueNetwork, run_arena_evaluation, run_model_promotion
 
+SCHEMA_VERSIONS = {
+    "artifact": 1,
+    "model": 1,
+    "observation": 1,
+    "policy": 1,
+    "sample": 1,
+    "replay": 1,
+    "episode": 3,
+    "provenance": 1,
+}
+
 
 def write_json(path, value):
     path.write_text(json.dumps(value), encoding="utf-8")
@@ -37,17 +48,42 @@ def promotion(tmp_path):
         policy[1 + 10 * 17 * 7 * 4 + 8 * 8 + 9] = 20
     candidate = root / "candidate.pt"
     model.save_weights(candidate)
+    mage = {"id": "fixed_deck_mirror_v1", "fingerprint": "fnv1a64:062677ca83ef7642"}
+    seed = {"game_seed": 1081, "search_seed": 42}
     manifest = {
-        "format_version": 1, "status": "candidate_ready", "trainer": "python",
-        "candidate": candidate.name, "initial_model": str(best),
-        "schema_versions": dict.fromkeys(
-            ("artifact", "model", "observation", "policy", "sample", "replay"), 1),
-        "config": {"training_steps": 1, "training_seed": 1081, "replay_seed": 1081,
-                   "game_seed": 1081, "search_seed": 42, "simulations": 2,
-                   "max_depth": 1, "batch_size": 4},
+        "format_version": 2,
+        "status": "candidate_ready",
+        "trainer": "python",
+        "candidate": candidate.name,
+        "initial_model": str(best),
+        "schema_versions": SCHEMA_VERSIONS.copy(),
+        "config": {
+            "output_dir": root.as_posix(),
+            "training_steps": 1,
+            "training_seed": 1081,
+            "replay_seed": 1081,
+            **seed,
+            "episodes": 1,
+            "replay_episodes": [],
+            "simulations": 2,
+            "max_depth": 1,
+            "batch_size": 4,
+        },
         "losses": {"step": 1, "policy": 0.1, "value": 0.2, "total": 0.4},
-        "episode_seeds": [{"game_seed": 1081, "search_seed": 42}],
-        "batch_seeds": [1081], "episodes": [], "batches": [],
+        "episode_seeds": [seed],
+        "episode_provenance": [
+            {
+                **seed,
+                "version": 1,
+                "start_player": 1,
+                "sampling": None,
+                "player1": mage,
+                "player2": mage,
+            }
+        ],
+        "batch_seeds": [1081],
+        "episodes": [(root / "episode-0.rsep").as_posix()],
+        "batches": [],
     }
     write_json(root / "manifest.json", manifest)
     config = {
@@ -205,8 +241,7 @@ def test_promotes_manifest_produced_by_native_iteration(promotion):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["trainer"] == "cpp"
     assert manifest["losses"]["step"] == 1
-    assert manifest["schema_versions"] == dict.fromkeys(
-        ("artifact", "model", "observation", "policy", "sample", "replay"), 1)
+    assert manifest["schema_versions"] == SCHEMA_VERSIONS
     assert (root / "best.pt").read_bytes() == original
 
     config["candidate_manifest"] = str(manifest_path)
@@ -263,10 +298,22 @@ def test_incompatible_weights_never_publish(promotion, name):
     assert_no_publication(root, original)
 
 
-@pytest.mark.parametrize("field,version", [
-    ("artifact", 2), ("model", 2), ("observation", 2), ("policy", 2),
-    ("sample", 2), ("replay", 2), ("artifact", True), ("artifact", 1.0),
-])
+@pytest.mark.parametrize(
+    "field,version",
+    [
+        ("artifact", 2),
+        ("model", 2),
+        ("observation", 2),
+        ("policy", 2),
+        ("sample", 2),
+        ("replay", 2),
+        ("artifact", True),
+        ("artifact", 1.0),
+        ("episode", 1),
+        ("episode", 2),
+        ("provenance", 2),
+    ],
+)
 def test_incompatible_manifest_schema_never_publishes(promotion, field, version):
     root, path, _, manifest = promotion
     original = (root / "best.pt").read_bytes()
@@ -277,13 +324,19 @@ def test_incompatible_manifest_schema_never_publishes(promotion, field, version)
     assert_no_publication(root, original)
 
 
-@pytest.mark.parametrize("change", [
-    {"format_version": 2}, {"format_version": True}, {"trainer": "unknown"},
-    {"status": "incomplete"}, {"config": []},
-    {"losses": {"step": 0, "policy": 0.1, "value": 0.2, "total": 0.4}},
-    {"losses": {"step": 2, "policy": 0.1, "value": 0.2, "total": 0.4}},
-    {"losses": {"step": 1, "policy": None, "value": 0.2, "total": 0.4}},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"format_version": 1},
+        {"format_version": True},
+        {"trainer": "unknown"},
+        {"status": "incomplete"},
+        {"config": []},
+        {"losses": {"step": 0, "policy": 0.1, "value": 0.2, "total": 0.4}},
+        {"losses": {"step": 2, "policy": 0.1, "value": 0.2, "total": 0.4}},
+        {"losses": {"step": 1, "policy": None, "value": 0.2, "total": 0.4}},
+    ],
+)
 def test_invalid_training_metadata_never_publishes(promotion, change):
     root, path, _, manifest = promotion
     original = (root / "best.pt").read_bytes()

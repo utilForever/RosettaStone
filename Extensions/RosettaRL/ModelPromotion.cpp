@@ -52,7 +52,7 @@ Json CheckManifest(const Json& manifest)
 {
     const auto versions = SchemaVersions();
     TORCH_CHECK(manifest.at("format_version").is_number_integer() &&
-                    manifest.at("format_version") == 1 &&
+                    manifest.at("format_version") == ITERATION_VERSION &&
                     manifest.at("status") == "candidate_ready",
                 "Unsupported candidate manifest");
 
@@ -62,9 +62,10 @@ Json CheckManifest(const Json& manifest)
 
     for (const auto& [key, version] : versions.items())
     {
-        TORCH_CHECK(
-            provided.at(key).is_number_integer() && provided.at(key) == version,
-            "Incompatible manifest schema version: ", key);
+        TORCH_CHECK(provided.contains(key) &&
+                        provided.at(key).is_number_integer() &&
+                        provided.at(key) == version,
+                    "Incompatible manifest schema version: ", key);
     }
 
     TORCH_CHECK(

@@ -95,10 +95,19 @@ def validate(cli, trainer, root, baseline):
     manifest_path = Path(stdout.strip())
     assert manifest_path == root / "iteration" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["format_version"] == 2
     assert manifest["status"] == "candidate_ready"
     assert manifest["trainer"] == trainer
-    assert manifest["schema_versions"] == dict.fromkeys(
-        ("artifact", "model", "observation", "policy", "sample", "replay"), 1)
+    assert manifest["schema_versions"] == {
+        "artifact": 1,
+        "model": 1,
+        "observation": 1,
+        "policy": 1,
+        "sample": 1,
+        "replay": 1,
+        "episode": 3,
+        "provenance": 1,
+    }
     assert manifest["losses"]["step"] == iteration["training_steps"]
     assert all(
         math.isfinite(manifest["losses"][key]) for key in ("policy", "value", "total")
@@ -106,8 +115,26 @@ def validate(cli, trainer, root, baseline):
     assert manifest["replay_size"] > 0
     assert len(manifest["episodes"]) == iteration["episodes"]
     assert len(manifest["batches"]) == iteration["training_steps"]
-    for path in manifest["episodes"]:
-        episode_provenance(Path(path).read_bytes())
+    mage = {"id": "fixed_deck_mirror_v1", "fingerprint": "fnv1a64:062677ca83ef7642"}
+    mirror = {
+        "version": 1,
+        "start_player": 1,
+        "player1": mage,
+        "player2": mage,
+        "sampling": None,
+    }
+    for index, (path, provenance) in enumerate(
+        zip(manifest["episodes"], manifest["episode_provenance"], strict=True)
+    ):
+        assert (
+            episode_provenance(Path(path).read_bytes())
+            == provenance
+            == {
+                **mirror,
+                "game_seed": iteration["game_seed"] + index,
+                "search_seed": iteration["search_seed"] + index,
+            }
+        )
     for path in manifest["batches"]:
         assert struct.unpack_from("<4sII", Path(path).read_bytes()) == (
             b"RSBT",
@@ -125,9 +152,12 @@ def validate(cli, trainer, root, baseline):
     assert decision == json.loads(
         (root / "promotion" / "decision.json").read_text(encoding="utf-8")
     )
+    assert decision["format_version"] == 1
+    assert decision["schema_versions"] == manifest["schema_versions"]
     assert decision["training"] == manifest
     assert decision["incumbent"] == {"id": "uniform_policy_v1", "source": None}
     result = decision["arena"]
+    assert result["format_version"] == 2
     assert result["fixture"] == "fixed_deck_mirror_v1"
     assert result["root_noise"] is False and result["temperature"] == 0
     assert result["config"] == {
@@ -142,6 +172,7 @@ def validate(cli, trainer, root, baseline):
             game = games[2 * index + seat - 1]
             assert game["candidate_seat"] == seat
             assert all(game[key] == value for key, value in seed.items())
+            assert game["provenance"] == {**mirror, **seed}
             assert 0 < game["decisions"] <= arena["max_decisions"]
     for outcome, key in (("win", "wins"), ("draw", "draws"), ("loss", "losses")):
         assert result[key] == sum(game["outcome"] == outcome for game in games)

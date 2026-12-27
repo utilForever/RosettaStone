@@ -20,6 +20,13 @@ class SelfPlayReplay;
 
 namespace RosettaStone::RL::Utils
 {
+inline constexpr std::uint32_t ITERATION_VERSION = 2;
+
+inline std::string EpisodeFileName(std::uint32_t index)
+{
+    return "episode-" + std::to_string(index) + ".rsep";
+}
+
 std::string PathText(const std::filesystem::path& path);
 std::filesystem::path Utf8Path(const std::string& text);
 std::filesystem::path ReadPath(const nlohmann::json& value,

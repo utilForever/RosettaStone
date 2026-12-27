@@ -191,6 +191,8 @@ Json SchemaVersions()
              { "observation", ObservationSchema::VERSION },
              { "policy", PolicySchema::VERSION },
              { "sample", SelfPlaySample::VERSION },
-             { "replay", SelfPlayReplay::VERSION } };
+             { "replay", SelfPlayReplay::VERSION },
+             { "episode", SelfPlayReplay::EPISODE_VERSION },
+             { "provenance", EpisodeProvenance::VERSION } };
 }
 }  // namespace RosettaStone::RL::Utils

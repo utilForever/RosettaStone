@@ -16,6 +16,7 @@
 #include <fstream>
 #include <limits>
 #include <string>
+#include <utility>
 
 namespace RosettaStone::RL
 {
@@ -171,10 +172,12 @@ std::filesystem::path RunTrainingIteration(
                 "Iteration staging already exists: ", staging);
 
     SelfPlayReplay replay(config["replay_capacity"].get<std::size_t>());
+    auto provenance = Json::array();
 
     for (const auto& path : config["replay_episodes"])
     {
-        AppendReplayEpisode(replay, Utf8Path(path.get<std::string>()));
+        provenance.push_back(
+            AppendReplayEpisode(replay, Utf8Path(path.get<std::string>())));
     }
 
     const Float32Default defaultDtype;
@@ -196,7 +199,7 @@ std::filesystem::path RunTrainingIteration(
 
     try
     {
-        Json manifest = { { "format_version", 1 },
+        Json manifest = { { "format_version", ITERATION_VERSION },
                           { "status", "candidate_ready" },
                           { "trainer", trainerName },
                           { "config", config },
@@ -238,9 +241,9 @@ std::filesystem::path RunTrainingIteration(
 
             const auto bytes = SelfPlayReplay::SerializeEpisode(episode);
 
-            replay.AppendEpisode(bytes);
+            provenance.push_back(replay.AppendEpisode(bytes).ToJson());
 
-            const auto name = "episode-" + std::to_string(i) + ".rsep";
+            const auto name = EpisodeFileName(i);
 
             WriteBytes(staging / name, bytes);
 
@@ -249,6 +252,8 @@ std::filesystem::path RunTrainingIteration(
                 { { "game_seed", episodeConfig.gameSeed },
                   { "search_seed", episodeConfig.searchSeed } });
         }
+
+        manifest["episode_provenance"] = std::move(provenance);
 
         std::vector<fs::path> batches;
         const auto steps = config["training_steps"].get<std::uint32_t>();

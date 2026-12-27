@@ -45,7 +45,7 @@ def main():
         manifest_path = root / "first" / "manifest.json"
         assert Path(result.stdout.strip()) == manifest_path
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        assert manifest["format_version"] == 1
+        assert manifest["format_version"] == 2
         assert manifest["status"] == "candidate_ready"
         assert manifest["trainer"] == "cpp"
         assert manifest["schema_versions"] == {
@@ -55,6 +55,8 @@ def main():
             "policy": 1,
             "sample": 1,
             "replay": 1,
+            "episode": 3,
+            "provenance": 1,
         }
         assert manifest["losses"]["step"] == config["training_steps"]
         assert all(
@@ -72,8 +74,19 @@ def main():
         artifacts += [Path(path) for path in manifest["episodes"] + manifest["batches"]]
         assert all(path.is_file() for path in artifacts)
         assert not (root / "first.pending").exists()
-        count = sum(struct.unpack_from("<4sII", Path(path).read_bytes())[2]
-                    for path in manifest["episodes"])
+        count = 0
+        for path, provenance, seed in zip(
+            manifest["episodes"],
+            manifest["episode_provenance"],
+            manifest["episode_seeds"],
+            strict=True,
+        ):
+            data = Path(path).read_bytes()
+            magic, version, rows = struct.unpack_from("<4sII", data)
+            assert (magic, version) == (b"RSEP", 3) and rows > 0
+            assert json.loads(data[12 + rows * 26022 : -8]) == provenance
+            assert all(provenance[key] == value for key, value in seed.items())
+            count += rows
         assert manifest["replay_size"] == min(count, config["replay_capacity"])
         for path in map(Path, manifest["batches"]):
             assert struct.unpack_from("<4sII", path.read_bytes()) == (b"RSBT", 1, 4)
@@ -163,6 +176,7 @@ def main():
         )
         assert linked["config"]["best_model"] == manifest["initial_model"]
         assert linked["episodes"][0] == manifest["episodes"][0]
+        assert linked["episode_provenance"] == [manifest["episode_provenance"][0]] * 2
         assert Path(linked["episodes"][1]).read_bytes() == Path(replay[0]).read_bytes()
         assert Path(linked["candidate"]).is_file()
         assert not (root / "new parent").exists()

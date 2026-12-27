@@ -44,10 +44,16 @@ def write_config(root, name, **changes):
     return path
 
 
+def provenance_offset(data):
+    magic, version, count = struct.unpack_from("<4sII", data)
+    assert (magic, version) == (b"RSEP", 3)
+    return 12 + count * RECORD_SIZE
+
+
 def read_manifest(root, name):
     path = root / name / "manifest.json"
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    assert manifest["format_version"] == 1
+    assert manifest["format_version"] == 2
     assert manifest["status"] == "candidate_ready"
     assert manifest["schema_versions"] == {
         "artifact": 1,
@@ -56,6 +62,8 @@ def read_manifest(root, name):
         "policy": 1,
         "sample": 1,
         "replay": 1,
+        "episode": 3,
+        "provenance": 1,
     }
     assert manifest["losses"]["step"] == manifest["config"]["training_steps"]
     assert all(
@@ -66,6 +74,11 @@ def read_manifest(root, name):
         assert Path(manifest[key]).is_file()
     for key in ("episodes", "batches"):
         assert all(Path(item).is_file() for item in manifest[key])
+    for path, provenance in zip(
+        manifest["episodes"], manifest["episode_provenance"], strict=True
+    ):
+        data = Path(path).read_bytes()
+        assert json.loads(data[provenance_offset(data) : -8]) == provenance
     return manifest
 
 
@@ -183,6 +196,7 @@ def test_iteration_retains_ordered_replay_input(native_run):
         torch.set_default_dtype(previous_dtype)
     manifest = read_manifest(root, name)
     assert manifest["episodes"][:-1] == previous["episodes"]
+    assert manifest["episode_provenance"][:-1] == previous["episode_provenance"]
     counts = [
         struct.unpack_from("<4sII", Path(path).read_bytes())[2]
         for path in manifest["episodes"]
