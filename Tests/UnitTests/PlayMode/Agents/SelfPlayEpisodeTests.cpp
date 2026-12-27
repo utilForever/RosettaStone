@@ -5,6 +5,7 @@
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
+#include <Rosetta/PlayMode/Tasks/SimpleTasks/ChangeEntityTask.hpp>
 #include <Rosetta/PlayMode/Tasks/SimpleTasks/DrawTask.hpp>
 
 #include <algorithm>
@@ -468,6 +469,8 @@ TEST_CASE("[SelfPlayEpisode] - UnexpectedHandChangeFailsBeforeLeafEvaluation")
                                       PolicySchema::POSITION_SLOTS *
                                       PolicySchema::OPTION_SLOTS;
 
+    std::shared_ptr<ITask> effect = std::make_shared<SimpleTasks::DrawTask>(1);
+
     SUBCASE("Coin is the only visited action")
     {
         config.searchLimits = { 2, 1 };
@@ -477,10 +480,20 @@ TEST_CASE("[SelfPlayEpisode] - UnexpectedHandChangeFailsBeforeLeafEvaluation")
         // One visit each. The higher prior breaks the tie for End Turn.
         config.searchLimits = { 3, 1 };
         second.endTurnWeight = 1.25f;
+
+        SUBCASE("Extra draw")
+        {
+            // Do nothing
+        }
+        SUBCASE("Transform the remaining hand without changing its size")
+        {
+            effect = std::make_shared<SimpleTasks::ChangeEntityTask>(
+                "CS2_231", EntityType::HAND);
+        }
     }
 
     auto& tasks = Cards::FindCardByID("GAME_005")->power.GetPowerTask();
-    tasks.push_back(std::make_shared<SimpleTasks::DrawTask>(1));
+    tasks.push_back(effect);
 
     CHECK_THROWS_WITH_AS(RunSelfPlayEpisode(config, first, second),
                          "Unsupported self-play hand or deck change",
