@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Chris Ohk
 
 #include <Rosetta/PlayMode/Agents/InformationSetSearch.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayDraws.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -325,7 +326,14 @@ InformationSetSearchResult SearchInformationSet(
                 history.back().playedCard = playedCard;
             }
 
-            game->ApplyAction(action);
+            if (information.turnStartDrawsOnly)
+            {
+                ApplySelfPlayAction(*game, action, decision->input.observation);
+            }
+            else
+            {
+                game->ApplyAction(action);
+            }
         }
 
         for (auto* decision : decisions)

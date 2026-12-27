@@ -3,12 +3,16 @@
 #include "doctest_proxy.hpp"
 
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
+#include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
+#include <Rosetta/PlayMode/Tasks/SimpleTasks/ChangeEntityTask.hpp>
+#include <Rosetta/PlayMode/Tasks/SimpleTasks/DrawTask.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 
@@ -122,10 +126,12 @@ class PlayingEvaluator final : public BatchedEvaluator
     }
 };
 
-class EndTurnRecordingEvaluator final : public BatchedEvaluator
+class RecordingEvaluator final : public BatchedEvaluator
 {
  public:
     std::vector<Observation> observations;
+    std::size_t preferredAction = PolicySchema::END_TURN;
+    float endTurnWeight = 0.0f;
 
  private:
     std::vector<EvaluationResult> EvaluateBatch(
@@ -140,13 +146,47 @@ class EndTurnRecordingEvaluator final : public BatchedEvaluator
             EvaluationResult result{ std::vector<float>(
                 PolicySchema::NUM_ACTIONS) };
 
-            result.priors[PolicySchema::END_TURN] = 1.0f;
+            result.priors[input.legalMask[preferredAction]
+                              ? preferredAction
+                              : PolicySchema::END_TURN] = 1.0f;
+            result.priors[PolicySchema::END_TURN] += endTurnWeight;
             results.push_back(std::move(result));
         }
 
         return results;
     }
 };
+
+// Exclude the Coin and fresh draws. They cannot tell us whether the four
+// opening cards seen by the runner leaked into the other seat's search.
+void CheckPrivateOpeningDraws(const RecordingEvaluator& evaluator, int turn,
+                              int playedCard)
+{
+    std::array<std::set<int>, 4> openingDraws;
+
+    for (const auto& observation : evaluator.observations)
+    {
+        if (observation.turn[ObservationSchema::TURN_NUMBER] != turn)
+        {
+            continue;
+        }
+
+        CHECK_EQ(observation.board[ObservationSchema::SELF][0]
+                                  [ObservationSchema::CARD_ID],
+                 playedCard);
+
+        for (std::size_t slot = 0; slot < openingDraws.size(); ++slot)
+        {
+            openingDraws[slot].insert(
+                observation.hand[slot][ObservationSchema::CARD_ID]);
+        }
+    }
+
+    for (const auto& candidates : openingDraws)
+    {
+        CHECK_GT(candidates.size(), 1);
+    }
+}
 }  // namespace
 
 TEST_CASE("[SelfPlayEpisode] - FixedMirrorFixtureAndKeepAllMulligan")
@@ -291,9 +331,21 @@ TEST_CASE("[SelfPlayEpisode] - PlaysAndConsecutiveDecisionsKeepDrawKnowledge")
 
 TEST_CASE("[SelfPlayEpisode] - OpponentPrivateDrawsStayUnknownToSearch")
 {
+    DeckMatchup matchup;
+
+    SUBCASE("Mirror")
+    {
+        // Do nothing
+    }
+    SUBCASE("Asymmetric")
+    {
+        matchup.player2DeckID = "wild_warrior_minions_v1";
+    }
+
     for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
     {
         SelfPlayEpisodeConfig config;
+        config.matchup = matchup;
         config.evaluation = true;
         config.gameSeed = 1078;
         config.searchSeed = 42;
@@ -301,8 +353,8 @@ TEST_CASE("[SelfPlayEpisode] - OpponentPrivateDrawsStayUnknownToSearch")
         config.searchLimits = { 16, 1 };
         config.maxDecisions = 2;
 
-        EndTurnRecordingEvaluator player1;
-        EndTurnRecordingEvaluator player2;
+        RecordingEvaluator player1;
+        RecordingEvaluator player2;
         const auto episode = RunSelfPlayEpisode(config, player1, player2);
 
         REQUIRE(episode.truncated);
@@ -313,27 +365,153 @@ TEST_CASE("[SelfPlayEpisode] - OpponentPrivateDrawsStayUnknownToSearch")
             REQUIRE_EQ(decision.actionIndex, PolicySchema::END_TURN);
         }
 
-        // Turn-three leaves belong to the second actor's search. The runner
-        // saw these four cards on turn one, but that actor has not seen them.
-        // Exclude the new fifth draw: it can vary even if the first four leak.
-        std::array<std::set<int>, 4> openingDraws;
         const auto& second = starter == PlayerType::PLAYER1 ? player2 : player1;
+        CheckPrivateOpeningDraws(second, 3, 0);
+    }
+}
 
-        for (const auto& observation : second.observations)
+TEST_CASE("[SelfPlayEpisode] - PublicPlayRevealsOnlyThePlayedDraw")
+{
+    SelfPlayEpisodeConfig config;
+    config.matchup.player2DeckID = "wild_warrior_minions_v1";
+    config.evaluation = true;
+    config.searchSeed = 42;
+    config.searchLimits = { 16, 1 };
+    config.maxDecisions = 4;
+
+    RecordingEvaluator mage;
+    RecordingEvaluator warrior;
+
+    // The Warrior's fifth draw follows four opening cards and the Coin.
+    warrior.preferredAction =
+        PolicySchema::PLAY_CARD + 5 * PolicySchema::TARGET_SLOTS *
+                                      PolicySchema::POSITION_SLOTS *
+                                      PolicySchema::OPTION_SLOTS;
+
+    // Find a playable fifth draw without assuming a library's shuffle order.
+    const auto gameConfig = config.matchup.MakeGameConfig(config.startPlayer);
+
+    for (; config.gameSeed < 128; ++config.gameSeed)
+    {
+        ReplayGame game(gameConfig, config.gameSeed);
+
+        game.ApplyAction({});
+
+        const PolicyActions policy(game.GetGame());
+
+        if (policy.GetLegalMask()[warrior.preferredAction])
         {
-            if (observation.turn[ObservationSchema::TURN_NUMBER] == 3)
-            {
-                for (std::size_t slot = 0; slot < openingDraws.size(); ++slot)
-                {
-                    openingDraws[slot].insert(
-                        observation.hand[slot][ObservationSchema::CARD_ID]);
-                }
-            }
+            break;
         }
+    }
 
-        for (const auto& candidates : openingDraws)
+    REQUIRE_LT(config.gameSeed, 128);
+
+    const auto episode = RunSelfPlayEpisode(config, mage, warrior);
+
+    REQUIRE_EQ(episode.decisions.size(), 4);
+    REQUIRE_EQ(episode.decisions[1].actionIndex, warrior.preferredAction);
+    REQUIRE_EQ(episode.decisions[2].actionIndex, PolicySchema::END_TURN);
+    REQUIRE_EQ(episode.decisions[3].actionIndex, PolicySchema::END_TURN);
+    REQUIRE_FALSE(warrior.observations.empty());
+
+    const auto played =
+        warrior.observations.front().hand[5][ObservationSchema::CARD_ID];
+
+    REQUIRE_GT(played, 0);
+    // Only the Mage's turn-three search can produce these turn-four leaves.
+    CheckPrivateOpeningDraws(mage, 4, played);
+}
+
+TEST_CASE("[SelfPlayEpisode] - AsymmetricBurnsRemainPublicThroughFatigue")
+{
+    SelfPlayEpisodeConfig config;
+    config.matchup.player2DeckID = "wild_warrior_minions_v1";
+    config.evaluation = true;
+    config.gameSeed = 1131;
+    config.searchLimits = { 2, 1 };
+
+    for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
+    {
+        config.startPlayer = starter;
+
+        RecordingEvaluator evaluator;
+        const auto episode = RunSelfPlayEpisode(config, evaluator);
+
+        // Every subsequent search must reproduce all burns from both seats.
+        REQUIRE_FALSE(episode.truncated);
+        CheckEpisode(config, episode);
+
+        const auto& last = evaluator.observations.back();
+
+        for (const auto& player : last.players)
         {
-            CHECK_GT(candidates.size(), 1);
+            CHECK_EQ(player[ObservationSchema::HAND_COUNT], MAX_HAND_SIZE);
+            CHECK_EQ(player[ObservationSchema::DECK_COUNT], 0);
+            CHECK_GT(player[ObservationSchema::FATIGUE], 0);
+        }
+    }
+}
+
+TEST_CASE("[SelfPlayEpisode] - UnexpectedHandChangeFailsBeforeLeafEvaluation")
+{
+    SelfPlayEpisodeConfig config;
+    config.matchup.player2DeckID = "wild_warrior_minions_v1";
+    config.evaluation = true;
+    config.maxDecisions = 2;
+
+    RecordingEvaluator first;
+    RecordingEvaluator second;
+
+    // The Coin follows the nonstarter's four opening draws.
+    second.preferredAction =
+        PolicySchema::PLAY_CARD + 4 * PolicySchema::TARGET_SLOTS *
+                                      PolicySchema::POSITION_SLOTS *
+                                      PolicySchema::OPTION_SLOTS;
+
+    std::shared_ptr<ITask> effect = std::make_shared<SimpleTasks::DrawTask>(1);
+
+    SUBCASE("Coin is the only visited action")
+    {
+        config.searchLimits = { 2, 1 };
+    }
+    SUBCASE("Search visits the Coin but would select End Turn")
+    {
+        // One visit each. The higher prior breaks the tie for End Turn.
+        config.searchLimits = { 3, 1 };
+        second.endTurnWeight = 1.25f;
+
+        SUBCASE("Extra draw")
+        {
+            // Do nothing
+        }
+        SUBCASE("Transform the remaining hand without changing its size")
+        {
+            effect = std::make_shared<SimpleTasks::ChangeEntityTask>(
+                "CS2_231", EntityType::HAND);
+        }
+    }
+
+    auto& tasks = Cards::FindCardByID("GAME_005")->power.GetPowerTask();
+    tasks.push_back(effect);
+
+    CHECK_THROWS_WITH_AS(RunSelfPlayEpisode(config, first, second),
+                         "Unsupported self-play hand or deck change",
+                         std::invalid_argument);
+
+    tasks.pop_back();
+
+    // The second evaluator may see the root and the End Turn leaf only.
+    REQUIRE_EQ(second.observations.size(),
+               config.searchLimits.maxSimulations - 1);
+
+    for (const auto& observation : second.observations)
+    {
+        if (observation.turn[ObservationSchema::TURN_NUMBER] == 2)
+        {
+            CHECK_EQ(observation.players[ObservationSchema::SELF]
+                                        [ObservationSchema::DECK_COUNT],
+                     START_DECK_SIZE - 5);
         }
     }
 }

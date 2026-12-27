@@ -50,6 +50,9 @@ struct FixedDeckInformationSet
     std::array<std::array<int, START_DECK_SIZE>, 2> knownDraws{};
     //! Every decision since startup, in order.
     std::vector<PublicAction> history;
+    //! Self-play checks hand/deck counts and the actor's remaining hand
+    //! after each simulation step. Other callers may allow extra draws.
+    bool turnStartDrawsOnly = false;
 };
 
 //! Samples unknown initial cards without replacement, then replays history.

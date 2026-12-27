@@ -2,8 +2,9 @@
 
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 
+#include <Rosetta/PlayMode/Agents/SelfPlayDraws.hpp>
+#include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
-#include <Rosetta/PlayMode/Zones/DeckZone.hpp>
 
 #include <cmath>
 #include <random>
@@ -12,6 +13,93 @@
 
 namespace RosettaStone::PlayMode
 {
+namespace
+{
+// At the first MAIN_ACTION each seat has drawn four cards. The second
+// player's Coin occupies a hand slot without consuming a draw position.
+struct SeatDraws
+{
+    static constexpr std::size_t COIN = START_DECK_SIZE;
+
+    std::vector<std::size_t> hand{ 0, 1, 2, 3 };
+    std::size_t drawn = hand.size();
+    std::array<int, START_DECK_SIZE> remembered{};
+    std::array<int, START_DECK_SIZE> revealed{};
+
+    void ObserveHand(const Observation& observation)
+    {
+        for (std::size_t slot = 0; slot < hand.size(); ++slot)
+        {
+            const auto draw = hand[slot];
+            const auto id = observation.hand[slot][ObservationSchema::CARD_ID];
+
+            if (draw == COIN)
+            {
+                if (id != Cards::FindCardByID("GAME_005")->dbfID)
+                {
+                    throw std::invalid_argument("Expected the startup Coin");
+                }
+
+                continue;
+            }
+
+            if (remembered[draw] && remembered[draw] != id)
+            {
+                throw std::invalid_argument(
+                    "Unsupported change to a remembered draw");
+            }
+
+            remembered[draw] = id;
+        }
+    }
+
+    void Play(std::size_t index)
+    {
+        const auto slot =
+            (index - PolicySchema::PLAY_CARD) /
+            (PolicySchema::TARGET_SLOTS * PolicySchema::POSITION_SLOTS *
+             PolicySchema::OPTION_SLOTS);
+        const auto draw = hand.at(slot);
+
+        if (draw != COIN)
+        {
+            revealed[draw] = remembered[draw];
+        }
+
+        hand.erase(hand.begin() + slot);
+    }
+
+    void StartTurn(const std::vector<int>& graveyard, std::size_t previousSize)
+    {
+        const bool burn =
+            drawn < START_DECK_SIZE && hand.size() == MAX_HAND_SIZE;
+
+        if (graveyard.size() != previousSize + burn)
+        {
+            throw std::invalid_argument(
+                "Unexpected graveyard change at turn start");
+        }
+
+        if (drawn == START_DECK_SIZE)
+        {
+            return;  // Fatigue
+        }
+
+        if (burn)
+        {
+            revealed[drawn] = graveyard.back();
+            remembered[drawn] = graveyard.back();
+        }
+        else
+        {
+            hand.push_back(drawn);
+        }
+
+        ++drawn;
+    }
+};
+}  // namespace
+
 GameConfig DeckMatchup::MakeGameConfig(PlayerType startPlayer) const
 {
     if (startPlayer != PlayerType::PLAYER1 &&
@@ -72,6 +160,7 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
 
     FixedDeckInformationSet information;
     information.config = config.matchup.MakeGameConfig(config.startPlayer);
+    information.turnStartDrawsOnly = true;
 
     ReplayGame game(information.config, config.gameSeed);
     Random::engine_type searchSeeds(config.searchSeed);
@@ -79,19 +168,17 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
     Random::engine_type actionRandom(actionSeed);
     SelfPlayEpisodeResult result;
 
-    std::array<std::array<int, START_DECK_SIZE>, 2> privateDraws{};
-    std::array<std::array<int, START_DECK_SIZE>, 2> publicDraws{};
+    std::array<SeatDraws, 2> draws;
+    const auto first = config.startPlayer == PlayerType::PLAYER1 ? 0 : 1;
 
-    // At the first MAIN_ACTION each seat has drawn four deck cards. The
-    // second seat also holds the Coin, which has no initial-deck draw index.
-    std::array<std::vector<std::size_t>, 2> handDraws{
-        std::vector<std::size_t>{ 0, 1, 2, 3 },
-        std::vector<std::size_t>{ 0, 1, 2, 3 }
-    };
-    handDraws[config.startPlayer == PlayerType::PLAYER1 ? 1 : 0].push_back(
-        START_DECK_SIZE);
+    draws[1 - first].hand.push_back(SeatDraws::COIN);
 
-    std::array<std::size_t, 2> drawn{ 4, 4 };
+    const auto* starter = game.GetCurrentPlayer();
+    const auto opening = static_cast<int>(draws[first].drawn);
+
+    CheckSelfPlayCounts(*starter, opening, START_DECK_SIZE - opening);
+    CheckSelfPlayCounts(*starter->opponent, opening + 1,
+                        START_DECK_SIZE - opening);
 
     while (game.GetOutcome(PlayerType::PLAYER1) == PlayState::PLAYING &&
            result.decisions.size() < config.maxDecisions)
@@ -102,27 +189,9 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
         const auto seat =
             information.actingPlayer == PlayerType::PLAYER1 ? 0 : 1;
 
-        for (std::size_t slot = 0; slot < handDraws[seat].size(); ++slot)
-        {
-            const auto draw = handDraws[seat][slot];
-
-            if (draw < START_DECK_SIZE)
-            {
-                privateDraws[seat][draw] =
-                    information.observation
-                        .hand[slot][ObservationSchema::CARD_ID];
-            }
-        }
-
-        information.knownDraws = publicDraws;
-
-        for (std::size_t draw = 0; draw < START_DECK_SIZE; ++draw)
-        {
-            if (privateDraws[seat][draw])
-            {
-                information.knownDraws[seat][draw] = privateDraws[seat][draw];
-            }
-        }
+        draws[seat].ObserveHand(information.observation);
+        information.knownDraws[seat] = draws[seat].remembered;
+        information.knownDraws[1 - seat] = draws[1 - seat].revealed;
 
         const PolicyActions policy(game.GetGame());
         auto& evaluator = seat == 0 ? player1Evaluator : player2Evaluator;
@@ -146,7 +215,7 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
             NormalizeVisitCounts(policy.GetLegalMask(), search.actions)
         };
 
-        game.ApplyAction(action);
+        ApplySelfPlayAction(game, action, information.observation);
         result.decisions.push_back({ information.actingPlayer, index, sample });
 
         if (game.GetOutcome(PlayerType::PLAYER1) != PlayState::PLAYING)
@@ -154,48 +223,21 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
             break;
         }
 
-        if (action.type == PlayerActionType::PLAY_CARD)
-        {
-            const auto slot =
-                (index - PolicySchema::PLAY_CARD) /
-                (PolicySchema::TARGET_SLOTS * PolicySchema::POSITION_SLOTS *
-                 PolicySchema::OPTION_SLOTS);
-            const auto draw = handDraws[seat].at(slot);
-
-            if (draw < START_DECK_SIZE)
-            {
-                publicDraws[seat][draw] = privateDraws[seat][draw];
-            }
-
-            handDraws[seat].erase(handDraws[seat].begin() + slot);
-        }
-
         auto publicAction = EncodePublicAction(game.GetGame(), index);
 
-        if (action.type == PlayerActionType::END_TURN)
+        if (action.type == PlayerActionType::PLAY_CARD)
         {
-            const auto* next = game.GetCurrentPlayer();
-            const auto nextSeat =
-                next->playerType == PlayerType::PLAYER1 ? 0 : 1;
-            const auto count = static_cast<std::size_t>(
-                START_DECK_SIZE - next->GetDeckZone()->GetCount());
+            draws[seat].Play(index);
+        }
+        else if (action.type == PlayerActionType::END_TURN)
+        {
+            const auto next = 1 - seat;
+            const auto previous =
+                information.history.empty()
+                    ? 0
+                    : information.history.back().graveyardsAfter[next].size();
 
-            // The fixture draws only at turn start, at most one card. Deck
-            // counts and burned cards are public; remaining identities are not.
-            if (count > drawn[nextSeat])
-            {
-                const auto draw = drawn[nextSeat]++;
-
-                if (handDraws[nextSeat].size() == MAX_HAND_SIZE)
-                {
-                    publicDraws[nextSeat][draw] =
-                        publicAction.graveyardsAfter[nextSeat].back();
-                }
-                else
-                {
-                    handDraws[nextSeat].push_back(draw);
-                }
-            }
+            draws[next].StartTurn(publicAction.graveyardsAfter[next], previous);
         }
 
         information.history.push_back(std::move(publicAction));

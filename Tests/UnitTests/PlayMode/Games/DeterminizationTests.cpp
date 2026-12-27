@@ -3,6 +3,7 @@
 #include "doctest_proxy.hpp"
 
 #include <Rosetta/PlayMode/Actions/PolicyActions.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Games/Determinization.hpp>
 #include <Rosetta/PlayMode/Zones/DeckZone.hpp>
@@ -118,8 +119,11 @@ void CheckDeckMultiset(const Player& player, const GameConfig& config)
     std::ranges::sort(actual);
 
     std::vector<int> expected;
+    const auto& deck = player.playerType == PlayerType::PLAYER1
+                           ? config.player1Deck
+                           : config.player2Deck;
 
-    for (const auto* card : config.player1Deck)
+    for (const auto* card : deck)
     {
         if (card)
         {
@@ -136,9 +140,23 @@ void CheckDeckMultiset(const Player& player, const GameConfig& config)
 TEST_CASE(
     "[Determinization] - EquivalentInformationSetsAndIndependentRandomState")
 {
+    GameConfig config;
+
+    SUBCASE("Mirror")
+    {
+        config = FixedConfig();
+    }
+    SUBCASE("AsymmetricMatchup")
+    {
+        const DeckMatchup matchup{ "fixed_deck_mirror_v1",
+                                   "wild_warrior_minions_v1" };
+
+        config = matchup.MakeGameConfig(PlayerType::PLAYER1);
+        config.doShuffle = false;
+    }
+
     for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
     {
-        auto config = FixedConfig();
         config.startPlayer = starter;
 
         ReplayGame first(config, 100);
@@ -164,6 +182,10 @@ TEST_CASE(
 
         REQUIRE(information.observation == equivalent.observation);
         REQUIRE(information.knownDraws == equivalent.knownDraws);
+        REQUIRE(PolicyActions(first.GetGame()).GetLegalMask() ==
+                PolicyActions(second.GetGame()).GetLegalMask());
+        REQUIRE(HiddenCards(*first.GetCurrentPlayer()) !=
+                HiddenCards(*second.GetCurrentPlayer()));
         REQUIRE(HiddenCards(*first.GetCurrentPlayer()->opponent) !=
                 HiddenCards(*second.GetCurrentPlayer()->opponent));
 

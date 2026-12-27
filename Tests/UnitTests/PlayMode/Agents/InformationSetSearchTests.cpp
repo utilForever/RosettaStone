@@ -3,6 +3,7 @@
 #include "doctest_proxy.hpp"
 
 #include <Rosetta/PlayMode/Agents/InformationSetSearch.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Tasks/SimpleTasks/CustomTask.hpp>
 #include <Rosetta/PlayMode/Tasks/SimpleTasks/EnqueueTask.hpp>
@@ -234,6 +235,72 @@ TEST_CASE("[InformationSetSearch] - ReproducibleHiddenAndRandomMirrorDecisions")
         CHECK_NOTHROW(
             real.ApplyAction(rootPolicy.Decode(*result.GetRootAction())));
     }
+}
+
+TEST_CASE("[InformationSetSearch] - AsymmetricHiddenCardsAfterPublicPlay")
+{
+    const DeckMatchup matchup{ "fixed_deck_mirror_v1",
+                               "wild_warrior_minions_v1" };
+
+    auto config = matchup.MakeGameConfig(PlayerType::PLAYER1);
+    config.doShuffle = false;
+
+    ReplayGame first(config, 1);
+    auto left = Opening(config, first);
+
+    // Keep the Mage's first five draws and the Warrior's public play fixed.
+    std::reverse(config.player1Deck.begin() + 5, config.player1Deck.end());
+    std::reverse(config.player2Deck.begin() + 1, config.player2Deck.end());
+
+    ReplayGame second(config, 2);
+    auto right = Opening(config, second);
+
+    Record(left, first);
+    Record(right, second);
+
+    REQUIRE(EncodeObservation(first.GetGame()).hand !=
+            EncodeObservation(second.GetGame()).hand);
+    REQUIRE(left.history == right.history);
+
+    const auto reveal = [](FixedDeckInformationSet& information,
+                           ReplayGame& game) {
+        const PolicyActions policy(game.GetGame());
+
+        Record(information, game, policy.Decode(PolicySchema::PLAY_CARD));
+        Record(information, game);
+
+        information.observation = EncodeObservation(game.GetGame());
+        information.knownDraws[0][4] =
+            information.observation.hand[4][ObservationSchema::CARD_ID];
+        information.knownDraws[1][0] =
+            information.observation.board[ObservationSchema::OPPONENT][0]
+                                         [ObservationSchema::CARD_ID];
+    };
+
+    reveal(left, first);
+    reveal(right, second);
+
+    REQUIRE(left.history == right.history);
+    REQUIRE(left.observation == right.observation);
+    REQUIRE(left.knownDraws == right.knownDraws);
+    REQUIRE_EQ(left.knownDraws[1][0], Cards::FindCardByID("CS2_168")->dbfID);
+    CHECK(PolicyActions(first.GetGame()).GetLegalMask() ==
+          PolicyActions(second.GetGame()).GetLegalMask());
+
+    RecordingEvaluator a;
+    RecordingEvaluator b;
+
+    const auto result = SearchInformationSet(left, a, { 32, 3 }, 1131);
+    const auto repeated = SearchInformationSet(right, b, { 32, 3 }, 1131);
+
+    CheckSame(result, repeated);
+    CHECK(a.observations == b.observations);
+    CHECK(a.masks == b.masks);
+
+    right.knownDraws[1][0] = 0;
+
+    CHECK_THROWS_AS(SearchInformationSet(right, b, { 2, 1 }, 1131),
+                    std::invalid_argument);
 }
 
 TEST_CASE("[InformationSetSearch] - RandomTerminalBranchesAreResampled")
