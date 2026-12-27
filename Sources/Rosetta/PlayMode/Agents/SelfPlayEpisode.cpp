@@ -2,6 +2,7 @@
 
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 
+#include <Rosetta/PlayMode/Agents/SelfPlayDraws.hpp>
 #include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 
@@ -159,6 +160,7 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
 
     FixedDeckInformationSet information;
     information.config = config.matchup.MakeGameConfig(config.startPlayer);
+    information.turnStartDrawsOnly = true;
 
     ReplayGame game(information.config, config.gameSeed);
     Random::engine_type searchSeeds(config.searchSeed);
@@ -170,6 +172,13 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
     const auto first = config.startPlayer == PlayerType::PLAYER1 ? 0 : 1;
 
     draws[1 - first].hand.push_back(SeatDraws::COIN);
+
+    const auto* starter = game.GetCurrentPlayer();
+    const auto opening = static_cast<int>(draws[first].drawn);
+
+    CheckSelfPlayCounts(*starter, opening, START_DECK_SIZE - opening);
+    CheckSelfPlayCounts(*starter->opponent, opening + 1,
+                        START_DECK_SIZE - opening);
 
     while (game.GetOutcome(PlayerType::PLAYER1) == PlayState::PLAYING &&
            result.decisions.size() < config.maxDecisions)
@@ -206,7 +215,7 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
             NormalizeVisitCounts(policy.GetLegalMask(), search.actions)
         };
 
-        game.ApplyAction(action);
+        ApplySelfPlayAction(game, action, information.observation);
         result.decisions.push_back({ information.actingPlayer, index, sample });
 
         if (game.GetOutcome(PlayerType::PLAYER1) != PlayState::PLAYING)

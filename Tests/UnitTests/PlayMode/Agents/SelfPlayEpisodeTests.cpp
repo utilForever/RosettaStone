@@ -3,12 +3,15 @@
 #include "doctest_proxy.hpp"
 
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
+#include <Rosetta/PlayMode/Cards/Cards.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
+#include <Rosetta/PlayMode/Tasks/SimpleTasks/DrawTask.hpp>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 
@@ -127,6 +130,7 @@ class RecordingEvaluator final : public BatchedEvaluator
  public:
     std::vector<Observation> observations;
     std::size_t preferredAction = PolicySchema::END_TURN;
+    float endTurnWeight = 0.0f;
 
  private:
     std::vector<EvaluationResult> EvaluateBatch(
@@ -144,6 +148,7 @@ class RecordingEvaluator final : public BatchedEvaluator
             result.priors[input.legalMask[preferredAction]
                               ? preferredAction
                               : PolicySchema::END_TURN] = 1.0f;
+            result.priors[PolicySchema::END_TURN] += endTurnWeight;
             results.push_back(std::move(result));
         }
 
@@ -443,6 +448,57 @@ TEST_CASE("[SelfPlayEpisode] - AsymmetricBurnsRemainPublicThroughFatigue")
             CHECK_EQ(player[ObservationSchema::HAND_COUNT], MAX_HAND_SIZE);
             CHECK_EQ(player[ObservationSchema::DECK_COUNT], 0);
             CHECK_GT(player[ObservationSchema::FATIGUE], 0);
+        }
+    }
+}
+
+TEST_CASE("[SelfPlayEpisode] - UnexpectedHandChangeFailsBeforeLeafEvaluation")
+{
+    SelfPlayEpisodeConfig config;
+    config.matchup.player2DeckID = "wild_warrior_minions_v1";
+    config.evaluation = true;
+    config.maxDecisions = 2;
+
+    RecordingEvaluator first;
+    RecordingEvaluator second;
+
+    // The Coin follows the nonstarter's four opening draws.
+    second.preferredAction =
+        PolicySchema::PLAY_CARD + 4 * PolicySchema::TARGET_SLOTS *
+                                      PolicySchema::POSITION_SLOTS *
+                                      PolicySchema::OPTION_SLOTS;
+
+    SUBCASE("Coin is the only visited action")
+    {
+        config.searchLimits = { 2, 1 };
+    }
+    SUBCASE("Search visits the Coin but would select End Turn")
+    {
+        // One visit each. The higher prior breaks the tie for End Turn.
+        config.searchLimits = { 3, 1 };
+        second.endTurnWeight = 1.25f;
+    }
+
+    auto& tasks = Cards::FindCardByID("GAME_005")->power.GetPowerTask();
+    tasks.push_back(std::make_shared<SimpleTasks::DrawTask>(1));
+
+    CHECK_THROWS_WITH_AS(RunSelfPlayEpisode(config, first, second),
+                         "Unsupported self-play hand or deck change",
+                         std::invalid_argument);
+
+    tasks.pop_back();
+
+    // The second evaluator may see the root and the End Turn leaf only.
+    REQUIRE_EQ(second.observations.size(),
+               config.searchLimits.maxSimulations - 1);
+
+    for (const auto& observation : second.observations)
+    {
+        if (observation.turn[ObservationSchema::TURN_NUMBER] == 2)
+        {
+            CHECK_EQ(observation.players[ObservationSchema::SELF]
+                                        [ObservationSchema::DECK_COUNT],
+                     START_DECK_SIZE - 5);
         }
     }
 }
