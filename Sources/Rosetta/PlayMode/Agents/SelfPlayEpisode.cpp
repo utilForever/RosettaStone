@@ -71,7 +71,7 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
     }
 
     FixedDeckInformationSet information;
-    information.config = FixedDeckMirrorConfig(config.startPlayer);
+    information.config = config.matchup.MakeGameConfig(config.startPlayer);
 
     ReplayGame game(information.config, config.gameSeed);
     Random::engine_type searchSeeds(config.searchSeed);

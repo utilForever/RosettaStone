@@ -3,6 +3,7 @@
 #include "doctest_proxy.hpp"
 
 #include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -19,7 +20,7 @@ namespace
 void CheckEpisode(const SelfPlayEpisodeConfig& config,
                   const SelfPlayEpisodeResult& episode)
 {
-    ReplayGame replay(FixedDeckMirrorConfig(config.startPlayer),
+    ReplayGame replay(config.matchup.MakeGameConfig(config.startPlayer),
                       config.gameSeed);
 
     for (const auto& decision : episode.decisions)
@@ -68,6 +69,24 @@ void CheckEpisode(const SelfPlayEpisodeConfig& config,
 
             CHECK_NOTHROW(decision.sample.Serialize());
         }
+    }
+}
+
+void CheckRepeat(const SelfPlayEpisodeResult& episode,
+                 const SelfPlayEpisodeResult& repeated)
+{
+    CHECK_FALSE(repeated.truncated);
+    CHECK(episode.outcomes == repeated.outcomes);
+    REQUIRE_EQ(episode.decisions.size(), repeated.decisions.size());
+
+    for (std::size_t i = 0; i < episode.decisions.size(); ++i)
+    {
+        const auto& decision = episode.decisions[i];
+        const auto& other = repeated.decisions[i];
+
+        CHECK_EQ(decision.player, other.player);
+        CHECK_EQ(decision.actionIndex, other.actionIndex);
+        CHECK_EQ(decision.sample.Serialize(), other.sample.Serialize());
     }
 }
 
@@ -202,17 +221,42 @@ TEST_CASE("[SelfPlayEpisode] - DeterministicUniformEpisode")
 
         Random::engine() = ambient;
 
-        CHECK_FALSE(repeated.truncated);
-        CHECK(episode.outcomes == repeated.outcomes);
-        REQUIRE_EQ(episode.decisions.size(), repeated.decisions.size());
+        CheckRepeat(episode, repeated);
+    }
+}
 
-        for (std::size_t i = 0; i < episode.decisions.size(); ++i)
+TEST_CASE("[SelfPlayEpisode] - SupportedMatchupsPlayLegalReproducibleGames")
+{
+    SelfPlayEpisodeConfig config;
+    config.gameSeed = 1130;
+    config.searchSeed = 42;
+    config.startPlayer = PlayerType::PLAYER2;
+    config.searchLimits = { 2, 1 };
+
+    PlayingEvaluator evaluator;
+
+    for (const auto& first : GetSupportedDeckManifests())
+    {
+        for (const auto& second : GetSupportedDeckManifests())
         {
-            CHECK_EQ(episode.decisions[i].player, repeated.decisions[i].player);
-            CHECK_EQ(episode.decisions[i].actionIndex,
-                     repeated.decisions[i].actionIndex);
-            CHECK_EQ(episode.decisions[i].sample.Serialize(),
-                     repeated.decisions[i].sample.Serialize());
+            CAPTURE(first.id);
+            CAPTURE(second.id);
+
+            config.matchup = { first.id, second.id };
+
+            const auto game = config.matchup.MakeGameConfig(config.startPlayer);
+
+            CHECK_EQ(game.startPlayer, config.startPlayer);
+            CHECK_EQ(game.player1Class, first.deck.GetClass());
+            CHECK_EQ(game.player2Class, second.deck.GetClass());
+            CHECK(std::ranges::equal(game.player1Deck, first.deck.GetCards()));
+            CHECK(std::ranges::equal(game.player2Deck, second.deck.GetCards()));
+
+            const auto episode = RunSelfPlayEpisode(config, evaluator);
+
+            REQUIRE_FALSE(episode.truncated);
+            CheckEpisode(config, episode);
+            CheckRepeat(episode, RunSelfPlayEpisode(config, evaluator));
         }
     }
 }
@@ -339,6 +383,18 @@ TEST_CASE("[SelfPlayEpisode] - SafetyCutoffAndInvalidSettings")
     }
 
     auto invalid = config;
+    invalid.matchup.player1DeckID = "missing";
+
+    CHECK_THROWS_AS(RunSelfPlayEpisode(invalid, evaluator),
+                    std::invalid_argument);
+
+    invalid = config;
+    invalid.matchup.player2DeckID.clear();
+
+    CHECK_THROWS_AS(RunSelfPlayEpisode(invalid, evaluator),
+                    std::invalid_argument);
+
+    invalid = config;
     invalid.searchLimits.maxDepth = 0;
 
     CHECK_THROWS_AS(RunSelfPlayEpisode(invalid, evaluator),
@@ -385,23 +441,13 @@ TEST_CASE("[SelfPlayEpisode] - SeededExplorationEpisode")
     const auto repeated = RunSelfPlayEpisode(config, evaluator);
 
     REQUIRE_FALSE(episode.truncated);
-    CHECK(episode.outcomes == repeated.outcomes);
-    REQUIRE_EQ(episode.decisions.size(), repeated.decisions.size());
+    CheckRepeat(episode, repeated);
     CheckEpisode(config, episode);
     CHECK(std::ranges::any_of(episode.decisions, [](const auto& decision) {
         return std::ranges::count_if(
                    decision.sample.policyTarget,
                    [](float probability) { return probability > 0.0f; }) > 1;
     }));
-
-    for (std::size_t i = 0; i < episode.decisions.size(); ++i)
-    {
-        const auto& decision = episode.decisions[i];
-
-        CHECK_EQ(decision.actionIndex, repeated.decisions[i].actionIndex);
-        CHECK_EQ(decision.sample.Serialize(),
-                 repeated.decisions[i].sample.Serialize());
-    }
 
     CHECK(Random::engine() == ambient);
 }

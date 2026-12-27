@@ -42,6 +42,7 @@ struct SelfPlayEpisodeConfig
     //! A turn can contain several decisions; zero turns disables sampling.
     double temperature = 1.0;
     std::size_t temperatureTurns = 30;
+    DeckMatchup matchup;
 };
 
 //! The seat and policy index belong to the state before applying the action.
@@ -62,7 +63,7 @@ struct SelfPlayEpisodeResult
     std::vector<SelfPlayDecision> decisions;
 };
 
-//! Runs the fixed fixture with fresh information-set PUCT at every decision.
+//! Runs the configured matchup with fresh information-set PUCT per decision.
 //! Search sees only the actor's remembered draws and public reveals/history.
 //! Requires at least two simulations, positive depth and decision limits,
 //! and finite nonnegative exploration/temperature. Self-play also validates
