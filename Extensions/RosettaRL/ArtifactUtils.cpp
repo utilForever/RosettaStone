@@ -70,9 +70,40 @@ Json ReadConfig(const fs::path& path, Json defaults, std::string_view kind)
     return defaults;
 }
 
-PlayMode::DeckMatchup ReadMatchup(Json& config)
+PlayMode::DeckMatchup ReadMatchup(
+    Json& config, std::optional<PlayMode::MatchupSampling>& sampling)
 {
-    const auto& matchup = config.at("matchup");
+    const auto& matchup = config["matchup"];
+    auto& settings = config["matchup_sampling"];
+
+    if (!settings.is_null())
+    {
+        TORCH_CHECK(matchup.is_null() && settings.is_object(),
+                    "matchup_sampling must be an object and excludes matchup");
+
+        if (!settings.contains("deck_ids"))
+        {
+            settings["deck_ids"] = Json::array();
+
+            for (const auto& manifest : PlayMode::GetSupportedDeckManifests())
+            {
+                settings["deck_ids"].push_back(manifest.id);
+            }
+        }
+
+        if (!settings.contains("allow_mirrors"))
+        {
+            settings["allow_mirrors"] = true;
+        }
+
+        sampling = PlayMode::MatchupSampling::FromJson(settings);
+        config.erase("matchup");
+
+        return {};
+    }
+
+    sampling.reset();
+    config.erase("matchup_sampling");
 
     if (matchup.is_null())
     {

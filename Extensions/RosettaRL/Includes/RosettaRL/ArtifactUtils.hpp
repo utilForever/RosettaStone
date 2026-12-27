@@ -7,13 +7,15 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
 namespace RosettaStone::PlayMode
 {
 struct DeckMatchup;
-}
+struct MatchupSampling;
+}  // namespace RosettaStone::PlayMode
 
 namespace RosettaStone::RL::Utils
 {
@@ -26,9 +28,9 @@ nlohmann::json ReadJson(const std::filesystem::path& path,
                         std::string_view description);
 nlohmann::json ReadConfig(const std::filesystem::path& path,
                           nlohmann::json defaults, std::string_view kind);
-//! Resolve both IDs before Torch setup or file creation. Omit the implicit
-//! mirror from resolved configs for v1 compatibility.
-PlayMode::DeckMatchup ReadMatchup(nlohmann::json& config);
+//! Resolve the fixed decks or the full sampling pool before Torch setup.
+PlayMode::DeckMatchup ReadMatchup(
+    nlohmann::json& config, std::optional<PlayMode::MatchupSampling>& sampling);
 std::uint64_t Integer(const nlohmann::json& config, const char* key,
                       std::uint64_t minimum, std::uint64_t maximum);
 double Real(const nlohmann::json& config, const char* key, double minimum,

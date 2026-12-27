@@ -28,6 +28,7 @@ Json ReadConfig(const fs::path& path)
                                     { { "candidate", nullptr },
                                       { "incumbent", nullptr },
                                       { "matchup", nullptr },
+                                      { "matchup_sampling", nullptr },
                                       { "seeds", Json::array() },
                                       { "simulations", 32 },
                                       { "max_depth", 8 },
@@ -102,7 +103,7 @@ std::string RunArenaEvaluation(const std::filesystem::path& configPath)
     auto config = ReadConfig(configPath);
 
     ArenaConfig arena;
-    arena.matchup = ReadMatchup(config);
+    arena.matchup = ReadMatchup(config, arena.matchupSampling);
 
     at::set_num_threads(1);
 
@@ -125,11 +126,12 @@ std::string RunArenaEvaluation(const std::filesystem::path& configPath)
 
     const auto result = RunArena(arena, *candidate, *incumbent);
     const auto& matchup = arena.matchup;
-    const auto fixture = matchup.player1DeckID == matchup.player2DeckID
+    const auto fixture = arena.matchupSampling ? "sampled_matchup_v1"
+                         : matchup.player1DeckID == matchup.player2DeckID
                              ? matchup.player1DeckID
                              : "fixed_deck_matchup_v1";
     Json report = {
-        { "format_version", 1 },        { "fixture", fixture },
+        { "format_version", 2 },        { "fixture", fixture },
         { "config", config },           { "root_noise", false },
         { "temperature", 0.0 },         { "wins", result.GetWins() },
         { "draws", result.GetDraws() }, { "losses", result.GetLosses() },
@@ -141,6 +143,7 @@ std::string RunArenaEvaluation(const std::filesystem::path& configPath)
         report["games"].push_back(
             { { "game_seed", game.seed.gameSeed },
               { "search_seed", game.seed.searchSeed },
+              { "provenance", game.provenance.ToJson() },
               { "candidate_seat",
                 game.candidateSeat == PlayerType::PLAYER1 ? 1 : 2 },
               { "outcome", game.outcome == PlayState::WON    ? "win"

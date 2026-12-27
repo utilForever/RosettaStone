@@ -168,7 +168,10 @@ std::filesystem::path RunTrainingIteration(
                 "Use cpp without a callback or python with a trainer callback");
 
     auto config = ReadConfig(configPath);
-    const auto matchup = ReadMatchup(config);
+
+    SelfPlayEpisodeConfig episodeConfig;
+    episodeConfig.matchup = ReadMatchup(config, episodeConfig.matchupSampling);
+
     const auto output = Utf8Path(config["output_dir"].get<std::string>());
 
     auto staging = output;
@@ -221,8 +224,6 @@ std::filesystem::path RunTrainingIteration(
 
         ModelEvaluator evaluator(initial);
 
-        SelfPlayEpisodeConfig episodeConfig;
-        episodeConfig.matchup = matchup;
         episodeConfig.searchLimits = { config["simulations"].get<std::size_t>(),
                                        config["max_depth"].get<std::size_t>() };
         episodeConfig.maxDecisions = config["max_decisions"].get<std::size_t>();

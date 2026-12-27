@@ -33,7 +33,7 @@ def main():
         result = run(config)
         assert result.returncode == 0, result.stderr
         report = json.loads(result.stdout)
-        assert report["format_version"] == 1
+        assert report["format_version"] == 2
         assert report["fixture"] == "fixed_deck_mirror_v1"
         assert report["root_noise"] is False
         assert report["temperature"] == 0
@@ -48,6 +48,7 @@ def main():
             "exploration": 1.0,
         }
         assert len(report["games"]) == 4
+        mage = {"id": report["fixture"], "fingerprint": "fnv1a64:062677ca83ef7642"}
         for seed, pair in zip(
             seeds, (report["games"][:2], report["games"][2:]), strict=True
         ):
@@ -57,6 +58,14 @@ def main():
             for game in pair:
                 assert game["game_seed"] == seed["game_seed"]
                 assert game["search_seed"] == seed["search_seed"]
+                assert game["provenance"] == {
+                    **seed,
+                    "version": 1,
+                    "start_player": 1,
+                    "sampling": None,
+                    "player1": mage,
+                    "player2": mage,
+                }
 
         repeated = run(report["config"])
         assert repeated.returncode == 0, repeated.stderr
