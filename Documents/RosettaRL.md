@@ -147,7 +147,15 @@ To replay an episode, initialize `ReplayGame` with `decks.MakeGameConfig(episode
 
 [RunSelfPlayEpisode](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) shuffles each deck in its manifest order. Both players keep every opening card and the player going second receives the Coin. `FixedDeckMirrorConfig(startPlayer)` remains equivalent to `DeckMatchup{}.MakeGameConfig(startPlayer)`. The supported decks use deterministic effects and ordinary turn-start draws. Expanding the pool requires reviewing draw tracking, [observation limitations](ObservationSchema.md) and determinization first.
 
-Each `MAIN_ACTION` decision runs fresh information-set PUCT using only the actor's remembered draws and public history. Neither the opponent's private cards nor either remaining deck order enters search. Search, root noise and action sampling have separate random streams; the ambient game RNG is preserved.
+Both initial deck lists are public. At each `MAIN_ACTION`, [information-set search](../Includes/Rosetta/PlayMode/Agents/InformationSetSearch.hpp) samples the unknown cards from each seat's own list, ignoring list order. It fixes the actor's remembered draws and both seats' public reveals. The actual opponent hand, remaining deck orders and game RNG stay outside search. Evaluators receive the v1 observation and legal mask of the player to act in each sampled state. The observation and replay formats are unchanged.
+
+Self-play and arena track draw positions separately for each seat. A play reveals the card in that hand slot. The Coin has no deck position. A turn-start draw into a full hand reveals the newly burned card, and fatigue consumes no draw position. In the reviewed pool, plays, deaths and burns are public. Other mechanics need a visibility review before their graveyard events can be treated as public.
+
+After each real action, the runner checks both seats' hand and deck counts. It also verifies that the actor's remaining cards keep their IDs and order, excluding the played slot. The runner enables the same checks in search with `turnStartDrawsOnly`. An unexpected change stops the search before the evaluator receives that position, even if the action would never be selected for play. The runner also checks turn-start burns and verifies remembered cards when the owner next acts.
+
+Callers constructing [`FixedDeckInformationSet`](../Includes/Rosetta/PlayMode/Games/Determinization.hpp) directly supply the evidence for `knownDraws`. Leave unknown positions zero. The sampler checks consistency with the public lists and history, but cannot establish how a caller learned a card's identity.
+
+Search, root noise and action sampling have separate random streams. The ambient game RNG is preserved.
 
 Self-play mixes Dirichlet noise into legal root priors once. Alpha must be finite in `(0,1000]`, the fraction in `[0,1]`; zero fraction disables noise. During game turns `1..temperatureTurns`, actions use `visits^(1/temperature)`. Zero temperature or later turns choose most visits, then highest prior, then lowest policy index. The schedule counts player turns, not decisions. Policy targets always retain normalized visit counts. Evaluation disables both noise and sampling. See [InformationSetSearch.hpp](../Includes/Rosetta/PlayMode/Agents/InformationSetSearch.hpp) for search controls.
 
