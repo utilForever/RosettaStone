@@ -44,27 +44,19 @@ struct Float32Default
 
 Json ReadConfig(const fs::path& path)
 {
-    auto config = Utils::ReadConfig(path,
-                                    { { "output_dir", nullptr },
-                                      { "best_model", nullptr },
-                                      { "replay_episodes", Json::array() },
-                                      { "episodes", 1 },
-                                      { "replay_capacity", 4096 },
-                                      { "batch_size", 32 },
-                                      { "training_steps", 1 },
-                                      { "game_seed", 1081 },
-                                      { "search_seed", 42 },
-                                      { "replay_seed", 1081 },
-                                      { "training_seed", 1081 },
-                                      { "simulations", 32 },
-                                      { "max_depth", 8 },
-                                      { "max_decisions", 512 },
-                                      { "exploration", 1.0 },
-                                      { "root_noise_alpha", 0.3 },
-                                      { "root_noise_fraction", 0.25 },
-                                      { "temperature", 1.0 },
-                                      { "temperature_turns", 30 } },
-                                    "iteration");
+    auto config = Utils::ReadConfig(
+        path,
+        { { "output_dir", nullptr },   { "best_model", nullptr },
+          { "matchup", nullptr },      { "replay_episodes", Json::array() },
+          { "episodes", 1 },           { "replay_capacity", 4096 },
+          { "batch_size", 32 },        { "training_steps", 1 },
+          { "game_seed", 1081 },       { "search_seed", 42 },
+          { "replay_seed", 1081 },     { "training_seed", 1081 },
+          { "simulations", 32 },       { "max_depth", 8 },
+          { "max_decisions", 512 },    { "exploration", 1.0 },
+          { "root_noise_alpha", 0.3 }, { "root_noise_fraction", 0.25 },
+          { "temperature", 1.0 },      { "temperature_turns", 30 } },
+        "iteration");
 
     const auto base = fs::absolute(path).parent_path();
 
@@ -175,8 +167,10 @@ std::filesystem::path RunTrainingIteration(
                     (trainerName == "python" && trainer),
                 "Use cpp without a callback or python with a trainer callback");
 
-    const auto config = ReadConfig(configPath);
+    auto config = ReadConfig(configPath);
+    const auto matchup = ReadMatchup(config);
     const auto output = Utf8Path(config["output_dir"].get<std::string>());
+
     auto staging = output;
     staging += ".pending";
 
@@ -228,6 +222,7 @@ std::filesystem::path RunTrainingIteration(
         ModelEvaluator evaluator(initial);
 
         SelfPlayEpisodeConfig episodeConfig;
+        episodeConfig.matchup = matchup;
         episodeConfig.searchLimits = { config["simulations"].get<std::size_t>(),
                                        config["max_depth"].get<std::size_t>() };
         episodeConfig.maxDecisions = config["max_decisions"].get<std::size_t>();

@@ -2,7 +2,9 @@
 
 #include <RosettaRL/ArtifactUtils.hpp>
 
+#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 #include <RosettaRL/PolicyValueNetwork.hpp>
 
 #include <nlohmann/json.hpp>
@@ -66,6 +68,29 @@ Json ReadConfig(const fs::path& path, Json defaults, std::string_view kind)
     }
 
     return defaults;
+}
+
+PlayMode::DeckMatchup ReadMatchup(Json& config)
+{
+    const auto& matchup = config.at("matchup");
+
+    if (matchup.is_null())
+    {
+        config.erase("matchup");
+        return {};
+    }
+
+    TORCH_CHECK(
+        matchup.is_object() && matchup.size() == 2 &&
+            matchup.contains("player1") && matchup.contains("player2") &&
+            matchup["player1"].is_string() && matchup["player2"].is_string(),
+        "matchup requires player1 and player2 deck IDs");
+
+    const auto& first = matchup["player1"].get_ref<const std::string&>();
+    const auto& second = matchup["player2"].get_ref<const std::string&>();
+
+    return { PlayMode::GetSupportedDeckManifest(first).id,
+             PlayMode::GetSupportedDeckManifest(second).id };
 }
 
 std::uint64_t Integer(const Json& config, const char* key,

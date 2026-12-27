@@ -131,7 +131,8 @@ TEST_CASE("[DeckManifest] - InvalidMetadataRejectedBeforeSearch")
 
     Random::engine_type random(1129);
 
-    auto* card = information.config.player1Deck.front();
+    // Flamestrike is unique to the Mage list, so only one seat is invalid.
+    auto* card = information.config.player1Deck.back();
     const auto original = std::exchange(card->dbfID, 0);
     const auto error = "Fixed decks require known card metadata";
 
@@ -139,6 +140,14 @@ TEST_CASE("[DeckManifest] - InvalidMetadataRejectedBeforeSearch")
     CHECK_THROWS_WITH_AS(manifest.Fingerprint(), error, std::invalid_argument);
     CHECK_THROWS_WITH_AS(SampleDeterminization(information, random), error,
                          std::invalid_argument);
+
+    DeckMatchup matchup{ manifest.id, "wild_warrior_minions_v1" };
+    CHECK_THROWS_WITH_AS(matchup.MakeGameConfig(information.actingPlayer),
+                         error, std::invalid_argument);
+
+    std::swap(matchup.player1DeckID, matchup.player2DeckID);
+    CHECK_THROWS_WITH_AS(matchup.MakeGameConfig(information.actingPlayer),
+                         error, std::invalid_argument);
 
     card->dbfID = original;
 
@@ -237,10 +246,8 @@ TEST_CASE(
 
             const auto& deck = manifest.deck;
 
-            auto config = FixedDeckMirrorConfig(starter);
-            config.player1Class = config.player2Class = deck.GetClass();
-            config.player1Deck = GameConfig::MakeStartingDeck(deck);
-            config.player2Deck = config.player1Deck;
+            const DeckMatchup matchup{ manifest.id, manifest.id };
+            const auto config = matchup.MakeGameConfig(starter);
 
             ReplayGame game(config, 1129);
 

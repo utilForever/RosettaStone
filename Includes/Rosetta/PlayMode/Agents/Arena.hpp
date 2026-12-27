@@ -13,8 +13,8 @@ struct ArenaSeed
     unsigned int searchSeed = 0;
 };
 
-//! One shared search budget and fixed fixture for both agents and both seats.
-//! Each seed pair runs twice, keeping the starting seat and shuffles fixed.
+//! Each seed pair runs twice with the same decks, starter and search budget.
+//! Only the evaluators swap seats.
 struct ArenaConfig
 {
     std::vector<ArenaSeed> seeds;
@@ -22,6 +22,7 @@ struct ArenaConfig
     PUCTSearchLimits searchLimits{ 32, 8 };
     double exploration = 1.0;
     std::size_t maxDecisions = 512;
+    DeckMatchup matchup;
 };
 
 struct ArenaGameResult

@@ -10,6 +10,11 @@
 #include <string>
 #include <string_view>
 
+namespace RosettaStone::PlayMode
+{
+struct DeckMatchup;
+}
+
 namespace RosettaStone::RL::Utils
 {
 std::string PathText(const std::filesystem::path& path);
@@ -21,6 +26,9 @@ nlohmann::json ReadJson(const std::filesystem::path& path,
                         std::string_view description);
 nlohmann::json ReadConfig(const std::filesystem::path& path,
                           nlohmann::json defaults, std::string_view kind);
+//! Resolve both IDs before Torch setup or file creation. Omit the implicit
+//! mirror from resolved configs for v1 compatibility.
+PlayMode::DeckMatchup ReadMatchup(nlohmann::json& config);
 std::uint64_t Integer(const nlohmann::json& config, const char* key,
                       std::uint64_t minimum, std::uint64_t maximum);
 double Real(const nlohmann::json& config, const char* key, double minimum,

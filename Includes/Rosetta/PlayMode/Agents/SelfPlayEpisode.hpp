@@ -6,8 +6,21 @@
 #include <Rosetta/PlayMode/Agents/InformationSetSearch.hpp>
 #include <Rosetta/PlayMode/Agents/SelfPlaySample.hpp>
 
+#include <string>
+
 namespace RosettaStone::PlayMode
 {
+//! Supported manifest IDs belong to absolute seats, regardless of who starts.
+struct DeckMatchup
+{
+    std::string player1DeckID = "fixed_deck_mirror_v1";
+    std::string player2DeckID = "fixed_deck_mirror_v1";
+
+    //! Validates both manifests and requires a common format and concrete
+    //! starting seat. Both decks shuffle and keep every opening card.
+    GameConfig MakeGameConfig(PlayerType startPlayer) const;
+};
+
 //! The Wild Mage MVP fixture: two copies of each of 15 deterministic cards.
 //! Both seats shuffle the same deck and keep every opening card.
 //! Initializes card data on first use.
@@ -29,6 +42,7 @@ struct SelfPlayEpisodeConfig
     //! A turn can contain several decisions; zero turns disables sampling.
     double temperature = 1.0;
     std::size_t temperatureTurns = 30;
+    DeckMatchup matchup;
 };
 
 //! The seat and policy index belong to the state before applying the action.
@@ -49,7 +63,7 @@ struct SelfPlayEpisodeResult
     std::vector<SelfPlayDecision> decisions;
 };
 
-//! Runs the fixed fixture with fresh information-set PUCT at every decision.
+//! Runs the configured matchup with fresh information-set PUCT per decision.
 //! Search sees only the actor's remembered draws and public reveals/history.
 //! Requires at least two simulations, positive depth and decision limits,
 //! and finite nonnegative exploration/temperature. Self-play also validates

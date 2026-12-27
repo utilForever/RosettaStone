@@ -27,6 +27,7 @@ Json ReadConfig(const fs::path& path)
     auto config = Utils::ReadConfig(path,
                                     { { "candidate", nullptr },
                                       { "incumbent", nullptr },
+                                      { "matchup", nullptr },
                                       { "seeds", Json::array() },
                                       { "simulations", 32 },
                                       { "max_depth", 8 },
@@ -98,14 +99,16 @@ std::unique_ptr<BatchedEvaluator> LoadEvaluator(const Json& weights)
 
 std::string RunArenaEvaluation(const std::filesystem::path& configPath)
 {
-    const auto config = ReadConfig(configPath);
+    auto config = ReadConfig(configPath);
+
+    ArenaConfig arena;
+    arena.matchup = ReadMatchup(config);
 
     at::set_num_threads(1);
 
     auto candidate = LoadEvaluator(config["candidate"]);
     auto incumbent = LoadEvaluator(config["incumbent"]);
 
-    ArenaConfig arena;
     arena.startPlayer = config["start_player"].get<int>() == 1
                             ? PlayerType::PLAYER1
                             : PlayerType::PLAYER2;
@@ -121,8 +124,12 @@ std::string RunArenaEvaluation(const std::filesystem::path& configPath)
     }
 
     const auto result = RunArena(arena, *candidate, *incumbent);
+    const auto& matchup = arena.matchup;
+    const auto fixture = matchup.player1DeckID == matchup.player2DeckID
+                             ? matchup.player1DeckID
+                             : "fixed_deck_matchup_v1";
     Json report = {
-        { "format_version", 1 },        { "fixture", "fixed_deck_mirror_v1" },
+        { "format_version", 1 },        { "fixture", fixture },
         { "config", config },           { "root_noise", false },
         { "temperature", 0.0 },         { "wins", result.GetWins() },
         { "draws", result.GetDraws() }, { "losses", result.GetLosses() },
