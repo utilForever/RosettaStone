@@ -13,6 +13,7 @@ if "ROSETTA_RL_CLI" not in os.environ:
 
 import torch
 from pyRosettaRL import PolicyValueNetwork, run_arena_evaluation, run_model_promotion
+from replay_fixture import episode
 
 SCHEMA_VERSIONS = {
     "artifact": 1,
@@ -226,28 +227,57 @@ def test_first_promotion_evaluates_uniform_incumbent(promotion):
 
 
 def test_promotes_manifest_produced_by_native_iteration(promotion):
-    root, path, config, _ = promotion
+    root, path, config, fixture = promotion
     original = (root / "best.pt").read_bytes()
-    iteration = write_json(root / "iteration.json", {
-        "output_dir": "run", "best_model": "best.pt", "episodes": 1,
-        "batch_size": 1, "training_steps": 1, "simulations": 2,
-        "max_depth": 1, "max_decisions": 512, "root_noise_fraction": 0,
-        "temperature": 0, "game_seed": 1081, "search_seed": 42,
-        "replay_seed": 1081, "training_seed": 1081,
-    })
-    result = subprocess.run([os.environ["ROSETTA_RL_CLI"], "iterate", iteration],
-                            check=True, capture_output=True, text=True, encoding="utf-8")
+    replay = root / "이전 게임.rsep"
+    imported = {**fixture["episode_provenance"][0], "game_seed": 77}
+    replay.write_bytes(episode(1, provenance=imported))
+    iteration = write_json(
+        root / "iteration.json",
+        {
+            "output_dir": "run",
+            "best_model": "best.pt",
+            "episodes": 1,
+            "replay_episodes": [replay.name],
+            "matchup_sampling": {"seed": 1132, "allow_mirrors": False},
+            "batch_size": 1,
+            "training_steps": 1,
+            "simulations": 2,
+            "max_depth": 1,
+            "max_decisions": 512,
+            "root_noise_fraction": 0,
+            "temperature": 0,
+            "game_seed": 1081,
+            "search_seed": 42,
+            "replay_seed": 1081,
+            "training_seed": 1081,
+        },
+    )
+    result = subprocess.run(
+        [os.environ["ROSETTA_RL_CLI"], "iterate", iteration],
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
     manifest_path = Path(result.stdout.strip())
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["trainer"] == "cpp"
     assert manifest["losses"]["step"] == 1
     assert manifest["schema_versions"] == SCHEMA_VERSIONS
+    assert manifest["episode_provenance"][0] == imported
     assert (root / "best.pt").read_bytes() == original
 
     config["candidate_manifest"] = str(manifest_path)
+    config["arena"]["matchup_sampling"] = manifest["config"]["matchup_sampling"]
     write_json(path, config)
+
     report = json.loads(run_model_promotion(path))
     assert report["training"] == manifest
+    first, second = report["arena"]["games"]
+    assert first["provenance"] == second["provenance"]
+    for field in ("player1", "player2", "sampling"):
+        assert first["provenance"][field] == manifest["episode_provenance"][1][field]
     assert report["decision"] in ("accepted", "rejected")
     assert report["schema_versions"] == manifest["schema_versions"]
     archived = Path(report["candidate"]["id"]).read_bytes()

@@ -15,9 +15,12 @@ if "ROSETTA_RL_CLI" not in os.environ:
     pytest.skip("Run the RosettaRLIteration CTest", allow_module_level=True)
 
 import torch
+from pyRosetta import supported_deck_manifest
 from pyRosettaRL import PolicyValueNetwork, load_training_batch, run_training_iteration
 from rosetta_rl_iteration import run_iteration
 
+MAGE = "fixed_deck_mirror_v1"
+WARRIOR = "wild_warrior_minions_v1"
 RECORD_SIZE = struct.calcsize("<4sII444i4846s4846ff")
 
 
@@ -161,20 +164,56 @@ def test_python_iteration_matches_native_and_repeats(native_run):
     assert_preserved(snapshot)
 
 
-def test_asymmetric_self_play_matches_native(tmp_path):
-    matchup = {"player1": "wild_warrior_minions_v1", "player2": "fixed_deck_mirror_v1"}
-    config = write_config(tmp_path, "native", matchup=matchup)
+@pytest.mark.parametrize("sampled", [False, True])
+def test_asymmetric_self_play_matches_native(tmp_path, sampled):
+    matchup = {"player1": WARRIOR, "player2": MAGE}
+    sampling = {"deck_ids": [WARRIOR, MAGE], "seed": 37, "allow_mirrors": False}
+    settings = (
+        {"matchup_sampling": sampling, "episodes": 2}
+        if sampled
+        else {"matchup": matchup}
+    )
+    config = write_config(tmp_path, "native", **settings)
     subprocess.run([os.environ["ROSETTA_RL_CLI"], "iterate", config], check=True)
-    run_iteration(write_config(tmp_path, "python", matchup=matchup))
+    run_iteration(write_config(tmp_path, "python", **settings))
 
     native = read_manifest(tmp_path, "native")
     python = read_manifest(tmp_path, "python")
-    assert native["config"]["matchup"] == python["config"]["matchup"] == matchup
-    episode = Path(native["episodes"][0]).read_bytes()
-    assert Path(python["episodes"][0]).read_bytes() == episode
-    # RSEP and RSSP headers precede the first observation. Player 1 starts.
-    opening = struct.unpack_from("<444i", episode, 12 + 12)
-    assert (opening[26], opening[37]) == (7, 637)  # Garrosh, Jaina
+    for key, value in settings.items():
+        assert native["config"][key] == python["config"][key] == value
+    assert native["episode_provenance"] == python["episode_provenance"]
+    assert len(native["episode_provenance"]) == native["config"]["episodes"]
+    heroes = {7: WARRIOR, 637: MAGE}  # Garrosh, Jaina
+    for index, provenance in enumerate(native["episode_provenance"]):
+        episode = Path(native["episodes"][index]).read_bytes()
+        assert Path(python["episodes"][index]).read_bytes() == episode
+        # RSEP and RSSP headers precede the first observation. Player 1 starts.
+        opening = struct.unpack_from("<444i", episode, 12 + 12)
+        decks = {"player1": heroes[opening[26]], "player2": heroes[opening[37]]}
+        assert set(decks.values()) == {WARRIOR, MAGE}
+        if not sampled:
+            assert decks == matchup
+        expected = {
+            "version": 1,
+            "game_seed": 1081 + index,
+            "search_seed": 42 + index,
+            "start_player": 1,
+            "sampling": {**sampling, "index": index} if sampled else None,
+        }
+        for seat, deck in decks.items():
+            expected[seat] = {
+                "id": deck,
+                "fingerprint": supported_deck_manifest(deck).fingerprint(),
+            }
+        assert provenance == expected
+
+    if sampled:
+        first, second = (Path(path).read_bytes() for path in native["episodes"])
+        # Transplant a valid provenance trailer and its checksum onto other samples.
+        swapped = (
+            first[: provenance_offset(first)] + second[provenance_offset(second) :]
+        )
+        assert_invalid_replay_rejected(tmp_path, native, swapped)
 
 
 def test_iteration_retains_ordered_replay_input(native_run):
@@ -187,6 +226,7 @@ def test_iteration_retains_ordered_replay_input(native_run):
         best_model=previous["candidate"],
         replay_episodes=previous["episodes"],
         replay_capacity=4096,
+        matchup_sampling={"seed": 0},
     )
     previous_dtype = torch.get_default_dtype()
     torch.set_default_dtype(torch.float64)
@@ -197,6 +237,9 @@ def test_iteration_retains_ordered_replay_input(native_run):
     manifest = read_manifest(root, name)
     assert manifest["episodes"][:-1] == previous["episodes"]
     assert manifest["episode_provenance"][:-1] == previous["episode_provenance"]
+    sampling = {"seed": 0, "deck_ids": [MAGE, WARRIOR], "allow_mirrors": True}
+    assert manifest["config"]["matchup_sampling"] == sampling
+    assert manifest["episode_provenance"][-1]["sampling"] == {**sampling, "index": 0}
     counts = [
         struct.unpack_from("<4sII", Path(path).read_bytes())[2]
         for path in manifest["episodes"]
@@ -344,8 +387,19 @@ def test_invalid_best_leaves_no_candidate(tmp_path, exists):
         {"output_dir": None},
         {"best_model": False},
         {"replay_episodes": [None]},
-        {"matchup": {"player1": "fixed_deck_mirror_v1"}},
-        {"matchup": {"player1": "fixed_deck_mirror_v1", "player2": False}},
+        {"matchup": {"player1": MAGE}},
+        {"matchup": {"player1": MAGE, "player2": False}},
+        {"matchup_sampling": {}},
+        {"matchup_sampling": {"seed": True}},
+        {"matchup_sampling": {"seed": 2**32}},
+        {"matchup_sampling": {"seed": 42, "allow_mirrors": 1}},
+        {"matchup_sampling": {"seed": 42, "deck_ids": []}},
+        {"matchup_sampling": {"seed": 42, "deck_ids": [MAGE, MAGE]}},
+        {"matchup_sampling": {"seed": 42, "deck_ids": [MAGE, "missing"]}},
+        {
+            "matchup": {"player1": MAGE, "player2": WARRIOR},
+            "matchup_sampling": {"seed": 42},
+        },
     ],
 )
 def test_invalid_configuration_leaves_no_artifacts(tmp_path, changes):
@@ -358,7 +412,7 @@ def test_invalid_configuration_leaves_no_artifacts(tmp_path, changes):
 
 @pytest.mark.parametrize("seat, invalid_id", [("player1", "missing"), ("player2", "")])
 def test_unknown_deck_leaves_torch_and_output_untouched(tmp_path, seat, invalid_id):
-    matchup = {"player1": "fixed_deck_mirror_v1", "player2": "wild_warrior_minions_v1"}
+    matchup = {"player1": MAGE, "player2": WARRIOR}
     matchup[seat] = invalid_id
     config = write_config(
         tmp_path, "invalid", output_dir="new/path/run", matchup=matchup
