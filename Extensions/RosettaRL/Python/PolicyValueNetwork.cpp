@@ -95,9 +95,11 @@ PYBIND11_MODULE(pyRosettaRL, module)
         },
         py::arg("filename"));
 
+    // Native autograd needs the GIL released. Python callbacks reacquire it.
     module.def("run_training_iteration", &RunTrainingIteration,
                py::arg("config_path"), py::arg("trainer_name"),
-               py::arg("trainer_callback") = py::none());
+               py::arg("trainer_callback") = py::none(),
+               py::call_guard<py::gil_scoped_release>());
 
     module.def("run_arena_evaluation", &RunArenaEvaluation,
                py::arg("config_path"));
