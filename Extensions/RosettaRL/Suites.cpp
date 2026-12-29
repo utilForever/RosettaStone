@@ -3,6 +3,7 @@
 #include <RosettaRL/Suites.hpp>
 
 #include <Rosetta/Common/Fnv1a64.hpp>
+#include <Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 #include <RosettaRL/ArtifactUtils.hpp>
 
@@ -109,5 +110,21 @@ const Json& SuiteManifest()
         return value;
     }();
     return manifest;
+}
+
+void CheckTrainingEpisode(const PlayMode::EpisodeProvenance& episode)
+{
+    const auto& training = SuiteManifest().at("training_v1").at("settings");
+    const auto& matchup = training.at("matchup");
+    const auto index =
+        episode.gameSeed - training.at("game_seed").get<std::uint32_t>();
+    TORCH_CHECK(episode.trainingSuite == "training_v1" && !episode.sampling &&
+                    episode.startPlayer == PlayMode::PlayerType::PLAYER1 &&
+                    matchup.at("player1") == episode.matchup.player1DeckID &&
+                    matchup.at("player2") == episode.matchup.player2DeckID &&
+                    index < training.at("episodes").get<std::uint32_t>() &&
+                    episode.searchSeed ==
+                        training.at("search_seed").get<std::uint32_t>() + index,
+                "Episode is outside the training suite");
 }
 }  // namespace RosettaStone::RL

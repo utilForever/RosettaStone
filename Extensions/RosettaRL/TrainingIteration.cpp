@@ -9,6 +9,7 @@
 #include <RosettaRL/ArtifactUtils.hpp>
 #include <RosettaRL/ModelEvaluator.hpp>
 #include <RosettaRL/NativeTrainer.hpp>
+#include <RosettaRL/Suites.hpp>
 #include <RosettaRL/TrainingIteration.hpp>
 
 #include <cmath>
@@ -169,6 +170,7 @@ std::filesystem::path RunTrainingIteration(
     auto config = ReadConfig(configPath);
 
     SelfPlayEpisodeConfig episodeConfig;
+    episodeConfig.trainingSuite = config.value("suite", "");
     episodeConfig.matchup = ReadMatchup(config, episodeConfig.matchupSampling);
 
     const auto output = Utf8Path(config["output_dir"].get<std::string>());
@@ -181,7 +183,9 @@ std::filesystem::path RunTrainingIteration(
     TORCH_CHECK(!fs::exists(fs::symlink_status(staging)),
                 "Iteration staging already exists: ", staging);
 
-    SelfPlayReplay replay(config["replay_capacity"].get<std::size_t>());
+    const bool hasSuite = !episodeConfig.trainingSuite.empty();
+    SelfPlayReplay replay(config["replay_capacity"].get<std::size_t>(),
+                          hasSuite ? CheckTrainingEpisode : nullptr);
     auto provenance = Json::array();
 
     for (const auto& path : config["replay_episodes"])
@@ -219,7 +223,12 @@ std::filesystem::path RunTrainingIteration(
                           { "candidate", PathText(output / "candidate.pt") },
                           { "episode_seeds", Json::array() },
                           { "batch_seeds", Json::array() } };
-        manifest["schema_versions"] = SchemaVersions();
+        manifest["schema_versions"] = SchemaVersions(hasSuite);
+
+        if (hasSuite)
+        {
+            manifest["suite_manifest"] = SuiteManifest();
+        }
 
         initial->SaveWeights(staging / "initial.pt");
 

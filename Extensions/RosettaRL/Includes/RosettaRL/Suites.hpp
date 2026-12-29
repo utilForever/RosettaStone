@@ -8,6 +8,7 @@
 namespace RosettaStone::PlayMode
 {
 struct DeckManifest;
+struct EpisodeProvenance;
 }  // namespace RosettaStone::PlayMode
 
 namespace RosettaStone::RL
@@ -17,6 +18,7 @@ void CheckSuiteDecks(const nlohmann::json& decks,
                      const PlayMode::DeckManifest& first,
                      const PlayMode::DeckManifest& second);
 void CheckSuiteManifest(const nlohmann::json& manifest);
+void CheckTrainingEpisode(const PlayMode::EpisodeProvenance& episode);
 }  // namespace RosettaStone::RL
 
 #endif  // ROSETTASTONE_RL_SUITES_HPP

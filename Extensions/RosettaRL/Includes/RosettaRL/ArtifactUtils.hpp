@@ -50,7 +50,7 @@ double Real(const nlohmann::json& config, const char* key, double minimum,
 
 void WriteBytes(const std::filesystem::path& path, std::string_view bytes);
 void WriteJson(const std::filesystem::path& path, const nlohmann::json& value);
-nlohmann::json SchemaVersions();
+nlohmann::json SchemaVersions(bool hasSuite = false);
 }  // namespace RosettaStone::RL::Utils
 
 #endif  // ROSETTASTONE_RL_ARTIFACT_UTILS_HPP
