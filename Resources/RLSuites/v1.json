@@ -1,0 +1,65 @@
+{
+  "format_version": 1,
+  "decks": {
+    "fixed_deck_mirror_v1": "fnv1a64:062677ca83ef7642",
+    "wild_warrior_minions_v1": "fnv1a64:c54e787a7c3eea3a"
+  },
+  "training_v1": {
+    "purpose": "Generate self-play and training replay for the Mage mirror.",
+    "measures": ["familiar_matchup"],
+    "settings": {
+      "matchup": {
+        "player1": "fixed_deck_mirror_v1",
+        "player2": "fixed_deck_mirror_v1"
+      },
+      "game_seed": 41000,
+      "search_seed": 42000,
+      "episodes": 2,
+      "training_seed": 43000,
+      "replay_seed": 44000,
+      "training_steps": 2
+    }
+  },
+  "validation_v1": {
+    "purpose": "Tune settings and select candidates on fresh seeds for the training matchup.",
+    "measures": ["familiar_matchup"],
+    "settings": {
+      "matchup": {
+        "player1": "fixed_deck_mirror_v1",
+        "player2": "fixed_deck_mirror_v1"
+      },
+      "seeds": [
+        { "game_seed": 51000, "search_seed": 52000 },
+        { "game_seed": 51001, "search_seed": 52001 }
+      ],
+      "start_player": 1,
+      "simulations": 4,
+      "max_depth": 2,
+      "max_decisions": 512,
+      "exploration": 1.0
+    }
+  },
+  "final_v1": {
+    "purpose": "Report the selected model against uniform_policy_v1 with a held-out Warrior deck and two unseen cards.",
+    "measures": ["unseen_deck_composition", "unseen_cards"],
+    "unseen_card_ids": ["CS2_121", "CS2_231"],
+    "settings": {
+      "matchup": {
+        "player1": "fixed_deck_mirror_v1",
+        "player2": "wild_warrior_minions_v1"
+      },
+      "seeds": [
+        { "game_seed": 61000, "search_seed": 62000 },
+        { "game_seed": 61001, "search_seed": 62001 },
+        { "game_seed": 61002, "search_seed": 62002 },
+        { "game_seed": 61003, "search_seed": 62003 }
+      ],
+      "incumbent": null,
+      "start_player": 1,
+      "simulations": 4,
+      "max_depth": 2,
+      "max_decisions": 512,
+      "exploration": 1.0
+    }
+  }
+}
