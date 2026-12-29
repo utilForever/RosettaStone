@@ -112,6 +112,30 @@ const Json& SuiteManifest()
     return manifest;
 }
 
+void ApplySuite(Json& config, std::string_view kind)
+{
+    const auto& id = config.at("suite");
+    TORCH_CHECK(
+        (kind == "iteration" && id == "training_v1") ||
+            (kind == "arena" && (id == "validation_v1" || id == "final_v1")),
+        "Invalid suite for ", kind, ": ", id.dump());
+
+    const auto& suite = SuiteManifest().at(id.get<std::string>());
+
+    for (const auto& [key, value] : suite.at("settings").items())
+    {
+        if (const auto it = config.find(key); it != config.end())
+        {
+            const bool matches = value.is_number_float()
+                                     ? it->is_number() && *it == value
+                                     : it->dump() == value.dump();
+            TORCH_CHECK(matches, "Cannot override suite setting: ", key);
+        }
+
+        config[key] = value;
+    }
+}
+
 void CheckTrainingEpisode(const PlayMode::EpisodeProvenance& episode)
 {
     const auto& training = SuiteManifest().at("training_v1").at("settings");
@@ -126,5 +150,41 @@ void CheckTrainingEpisode(const PlayMode::EpisodeProvenance& episode)
                     episode.searchSeed ==
                         training.at("search_seed").get<std::uint32_t>() + index,
                 "Episode is outside the training suite");
+}
+
+void CheckSelectionSuite(const Json& manifest, const Json& arena)
+{
+    const auto& config = manifest.at("config");
+
+    if (!config.contains("suite") && !manifest.contains("suite_manifest") &&
+        !arena.contains("suite"))
+    {
+        return;
+    }
+
+    TORCH_CHECK(
+        config.contains("suite") && manifest.contains("suite_manifest") &&
+            manifest.at("suite_manifest").dump() == SuiteManifest().dump(),
+        "Missing or changed training suite manifest");
+
+    auto resolved = config;
+
+    ApplySuite(resolved, "iteration");
+    TORCH_CHECK(resolved == config, "Incomplete training suite settings");
+
+    const auto steps = config.at("training_steps").get<std::uint32_t>();
+    const auto seed = config.at("replay_seed").get<std::uint32_t>();
+    const auto& batches = manifest.at("batch_seeds");
+    TORCH_CHECK(batches.is_array() && batches.size() == steps,
+                "Incomplete training suite batch seeds");
+
+    for (std::uint32_t i = 0; i < steps; ++i)
+    {
+        TORCH_CHECK(batches[i].is_number_integer() && batches[i] == seed + i,
+                    "Inconsistent training suite batch seed");
+    }
+
+    TORCH_CHECK(arena.contains("suite") && arena.at("suite") == "validation_v1",
+                "Candidate selection requires the validation_v1 suite");
 }
 }  // namespace RosettaStone::RL

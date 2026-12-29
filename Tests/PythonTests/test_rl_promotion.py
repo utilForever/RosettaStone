@@ -500,6 +500,8 @@ def test_invalid_training_metadata_never_publishes(promotion, change):
         {"threshold": "0.55"},
         {"unknown": 1},
         {"arena": {"seeds": []}},
+        {"arena": {"suite": "validation_v1"}},
+        {"arena": {"suite": "final_v1"}},
         {
             "arena": {
                 "seeds": [{"game_seed": 1082, "search_seed": 42}],
