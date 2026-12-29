@@ -83,7 +83,13 @@ Json ReadJson(const fs::path& path, std::string_view description)
 
 Json ReadConfig(const fs::path& path, Json defaults, std::string_view kind)
 {
-    const auto provided = ReadJson(path, std::string(kind) + " config");
+    auto provided = ReadJson(path, std::string(kind) + " config");
+
+    if (provided.contains("suite"))
+    {
+        ApplySuite(provided, kind);
+        defaults["suite"] = provided.at("suite");
+    }
 
     for (const auto& [key, value] : provided.items())
     {

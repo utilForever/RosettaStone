@@ -385,6 +385,8 @@ def test_invalid_best_leaves_no_candidate(tmp_path, exists):
         {"training_steps": 1.5},
         {"game_seed": 2**32},
         {"search_seed": -1},
+        {"suite": "validation_v1"},
+        {"suite": "final_v1"},
         {"unknown_option": 1},
         {"replay_seed": 2**32 - 1},
         {"root_noise_fraction": 2},
@@ -416,6 +418,16 @@ def test_invalid_configuration_leaves_no_artifacts(tmp_path, changes):
         run_iteration(config)
     assert not (tmp_path / "invalid").exists()
     assert not (tmp_path / "invalid.pending").exists()
+
+
+def test_training_suite_rejects_final_game_seed(tmp_path):
+    config = tmp_path / "iteration.json"
+    settings = {"suite": "training_v1", "output_dir": "run", "game_seed": 61000}
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Cannot override suite setting: game_seed"):
+        run_iteration(config)
+    assert not (tmp_path / "run").exists()
+    assert not (tmp_path / "run.pending").exists()
 
 
 @pytest.mark.parametrize("seat, invalid_id", [("player1", "missing"), ("player2", "")])
