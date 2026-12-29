@@ -12,8 +12,13 @@ if "ROSETTA_RL_CLI" not in os.environ:
     pytest.skip("Run the RosettaRLPromotion CTest", allow_module_level=True)
 
 import torch
-from pyRosettaRL import PolicyValueNetwork, run_arena_evaluation, run_model_promotion
-from replay_fixture import episode
+from pyRosettaRL import (
+    PolicyValueNetwork,
+    run_arena_evaluation,
+    run_model_promotion,
+    run_training_iteration,
+)
+from replay_fixture import PROVENANCE, episode, fnv1a64
 
 SCHEMA_VERSIONS = {
     "artifact": 1,
@@ -224,6 +229,153 @@ def test_first_promotion_evaluates_uniform_incumbent(promotion):
     assert report["incumbent"] == {"id": "uniform_policy_v1", "source": None}
     assert report["arena"]["config"]["incumbent"] is None
     assert (root / "best.pt").read_bytes() == (root / "candidate.pt").read_bytes()
+
+
+@pytest.fixture
+def suites():
+    path = Path(__file__).resolve().parents[2] / "Resources/RLSuites/v1.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def legacy_game(suites):
+    training = suites["training_v1"]["settings"]
+    return {
+        **PROVENANCE,
+        "sampling": None,
+        "player2": PROVENANCE["player1"],
+        "game_seed": training["game_seed"],
+        "search_seed": training["search_seed"],
+    }
+
+
+@pytest.fixture
+def training_game(legacy_game):
+    return {**legacy_game, "version": 2, "training_suite": "training_v1"}
+
+
+def test_suite_candidate_uses_only_validation_for_selection(
+    promotion, suites, legacy_game, training_game
+):
+    root, path, config, _ = promotion
+    original = (root / "best.pt").read_bytes()
+    training = suites["training_v1"]["settings"]
+    replay = root / "prior.rsep"
+    replay.write_bytes(episode(1, provenance=training_game, version=4))
+    iteration = write_json(
+        root / "iteration.json",
+        {
+            "suite": "training_v1",
+            "output_dir": "run",
+            "replay_episodes": [replay.name],
+            "simulations": 2,
+            "max_depth": 1,
+            "batch_size": 4,
+        },
+    )
+    manifest_path = Path(run_training_iteration(iteration, "cpp"))
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["config"]["suite"] == "training_v1"
+    assert manifest["schema_versions"]["suite"] == suites["format_version"] == 1
+    assert manifest["schema_versions"]["episode"] == 4
+    assert manifest["schema_versions"]["provenance"] == 2
+    assert manifest["suite_manifest"] == suites
+    imported, *generated = manifest["episode_provenance"]
+    assert imported == training_game
+    assert len(generated) == training["episodes"] == 2
+    for index, game in enumerate(generated):
+        assert game["version"] == 2 and game["training_suite"] == "training_v1"
+        assert game["player1"] == game["player2"] == PROVENANCE["player1"]
+        assert game["game_seed"] == training["game_seed"] + index
+        assert game["search_seed"] == training["search_seed"] + index
+
+    replay.unlink()  # Promotion must recheck archived import metadata.
+    config["candidate_manifest"] = str(manifest_path)
+    for arena in (config["arena"], {"suite": "final_v1"}):
+        with pytest.raises((ValueError, RuntimeError)):
+            run_model_promotion(write_json(path, {**config, "arena": arena}))
+        assert_no_publication(root, original)
+
+    # Dropping both suite fields cannot turn this into a standalone candidate.
+    stripped = manifest.copy()
+    del stripped["suite_manifest"]
+    stripped["config"] = manifest["config"].copy()
+    del stripped["config"]["suite"]
+    write_json(manifest_path, stripped)
+    with pytest.raises(RuntimeError, match="schema versions"):
+        run_model_promotion(write_json(path, config))
+    assert_no_publication(root, original)
+
+    config["arena"] = {"suite": "validation_v1"}
+    write_json(path, config)
+
+    # Keep the archive checksum valid so only the suite check can reject it.
+    validation_seed = suites["validation_v1"]["settings"]["seeds"][0]
+    for record in (legacy_game, {**imported, **validation_seed}):
+        archived = {**manifest, "episode_provenance": [record, *generated]}
+        encoded = json.dumps(
+            [archived["episodes"], archived["episode_provenance"]],
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        archived["episode_provenance_checksum"] = fnv1a64(encoded)
+        write_json(manifest_path, archived)
+        with pytest.raises(RuntimeError, match="outside the training suite"):
+            run_model_promotion(path)
+        assert_no_publication(root, original)
+
+    write_json(manifest_path, {**manifest, "batch_seeds": [61000, 44001]})
+    with pytest.raises(RuntimeError, match="batch seed"):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
+    suites["final_v1"]["settings"]["simulations"] += 1
+    write_json(manifest_path, {**manifest, "suite_manifest": suites})
+    with pytest.raises((ValueError, RuntimeError)):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
+    write_json(manifest_path, manifest)
+    report = json.loads(run_model_promotion(path))
+    assert report["training"] == manifest
+    arena = report["arena"]["config"]
+    assert arena["suite"] == "validation_v1"
+    assert arena["seeds"] == suites["validation_v1"]["settings"]["seeds"]
+
+
+def test_training_suite_rejects_untagged_or_out_of_suite_replay(
+    tmp_path, suites, legacy_game, training_game
+):
+    replay = tmp_path / "import.rsep"
+    path = write_json(
+        tmp_path / "iteration.json",
+        {
+            "suite": "training_v1",
+            "output_dir": "run",
+            "replay_episodes": [replay.name],
+            "max_decisions": 1,
+        },
+    )
+    rng = torch.get_rng_state()
+    threads = torch.get_num_threads()
+    records = [episode(1, provenance=legacy_game)]
+    for change in (
+        {"training_suite": "validation_v1"},
+        {"player2": PROVENANCE["player2"]},
+        {"search_seed": training_game["search_seed"] + 1},
+        suites["validation_v1"]["settings"]["seeds"][0],
+        suites["final_v1"]["settings"]["seeds"][0],
+    ):
+        records.append(episode(1, provenance={**training_game, **change}, version=4))
+    for data in records:
+        replay.write_bytes(data)
+        with pytest.raises(RuntimeError, match="outside the training suite"):
+            run_training_iteration(path, "cpp")
+        assert torch.equal(torch.get_rng_state(), rng)
+        assert torch.get_num_threads() == threads
+        assert not (tmp_path / "run").exists()
+        assert not (tmp_path / "run.pending").exists()
 
 
 def test_promotes_manifest_produced_by_native_iteration(promotion):
