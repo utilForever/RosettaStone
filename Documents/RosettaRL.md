@@ -177,6 +177,52 @@ if record["sampling"] is not None:
     )
 ```
 
+## Training and held-out evaluation suites
+
+The CLI and Python runners share the [v1 suite manifest](../Resources/RLSuites/v1.json). CMake embeds it in the build. Before using a suite, the runner checks the FNV-1a-64 checksum of the compact, sorted JSON against the fixed v1 value. A second checksum covers the two `GetCardIDs()` lists in final matchup seat order, including every copy in insertion order. This preserves seeded shuffles even when a deck edit leaves the composition fingerprint unchanged. Changing either deck's order or the final evaluation settings requires a new suite version.
+
+Each named suite fixes the deck IDs, fingerprints, seat assignment and seeds. The iteration manifest and arena report include the full protocol under `suite_manifest`. Suite iterations also record `schema_versions.suite` so older promotion runners reject them. The runner rejects conflicting settings. Both `1` and `1.0` match the fixed arena `exploration` value. Seeds, counts and other integer settings still require JSON integers. Omitting `suite` keeps the standalone workflow and makes no holdout claim.
+
+| Suite           | Use                                                               | Decks in seat order | Game / search seeds       |
+| --------------- | ----------------------------------------------------------------- | ------------------- | ------------------------- |
+| `training_v1`   | Self-play and replay for the familiar matchup                     | Mage / Mage         | 41000–41001 / 42000–42001 |
+| `validation_v1` | Tune and select on the familiar matchup with new seeds            | Mage / Mage         | 51000–51001 / 52000–52001 |
+| `final_v1`      | Report performance on an unseen deck composition and unseen cards | Mage / Warrior      | 61000–61003 / 62000–62003 |
+
+Pair seeds by offset. Training uses initialization seed 43000 and replay seeds 44000–44001 for two updates. Validation and final evaluation run both candidate seats per pair with player 1 starting, four simulations, depth two, exploration 1.0, no root noise or action sampling, and a 512-decision cutoff. The final opponent is `uniform_policy_v1`. The Warrior deck shares 13 card IDs with Mage and adds Wisp (`CS2_231`) and Frostwolf Grunt (`CS2_121`). This small eight-game final measures their combined effect with a change of class and deck. It cannot isolate those effects or establish playing strength.
+
+Use these JSON configs in order. Paths are relative to the configs. Use a fresh output directory for each run.
+
+1. Run `RosettaRL iterate iteration.json` or Python `run_iteration`. The iteration records all three suites before training the candidate. Training search and exploration remain tunable.
+
+   ```json
+   {
+     "suite": "training_v1",
+     "output_dir": "run",
+     "simulations": 4,
+     "max_depth": 2
+   }
+   ```
+
+2. Run `RosettaRL promote promotion.json` or `run_model_promotion`. Promotion checks the saved protocol against the build and only accepts `validation_v1` for a suite candidate. Use `arena` with the same validation suite for other tuning runs.
+
+   ```json
+   {
+     "candidate_manifest": "run/manifest.json",
+     "best_model": "best.pt",
+     "output_dir": "selection",
+     "arena": { "suite": "validation_v1" }
+   }
+   ```
+
+3. Once selection is complete, run `RosettaRL arena final.json` or `run_arena_evaluation` on the selected weights. A first rejection leaves no `best.pt`. Keep final results out of subsequent tuning and selection.
+
+   ```json
+   { "suite": "final_v1", "candidate": "best.pt" }
+   ```
+
+The suite checks reject seed reuse across roles, including episode and batch increments. Before replay insertion, `training_v1` requires every episode to declare `"training_suite": "training_v1"` and match a training seed pair, the fixed decks and the starting seat. Promotion rechecks imported provenance even when the files have been archived. Only use starting weights and incumbents with the same holdout history. Weights and standalone batches carry no training history.
+
 ## Fixed-deck self-play episodes
 
 [RunSelfPlayEpisode](../Includes/Rosetta/PlayMode/Agents/SelfPlayEpisode.hpp) shuffles each deck in its manifest order. Both players keep every opening card and the player going second receives the Coin. `FixedDeckMirrorConfig(startPlayer)` remains equivalent to `DeckMatchup{}.MakeGameConfig(startPlayer)`. The supported decks use deterministic effects and ordinary turn-start draws. Expanding the pool requires reviewing draw tracking, [observation limitations](ObservationSchema.md) and determinization first.
@@ -207,11 +253,13 @@ Base `pyRosetta` exposes `serialize_self_play_sample` and `deserialize_self_play
 
 [SelfPlayReplay](../Includes/Rosetta/PlayMode/Agents/SelfPlayReplay.hpp) is a single-threaded FIFO bounded by sample count. It validates a complete episode before insertion, then evicts oldest samples; an oversized episode retains its newest samples. Invalid appends leave the buffer unchanged. Uniform sampling is **with replacement**, so a batch can exceed the replay size; empty replay cannot be sampled.
 
-`.rsep` episodes and `.rsbt` batches start with the four-byte magic, a little-endian uint32 version and a positive uint32 count, followed by that many unchanged `RSSP` records. `RSBT` v1 ends after the last record. `RSEP` v3 appends a compact UTF-8 JSON object at byte `12 + count * 26022`, with sorted keys and no trailing newline. The final eight bytes store a little-endian FNV-1a-64 checksum of all preceding bytes (header, records and JSON). This detects accidental corruption and swapped provenance. It cannot authenticate the source.
+Games run with `SelfPlayEpisodeConfig::evaluation = true` cannot declare a training suite, be serialized or enter training replay. For deterministic training, leave evaluation off and set `rootNoise.fraction` and `temperatureTurns` to zero. RSEP v3 files cannot distinguish legacy evaluation games from training games. Regenerate them with the [training suite](#training-and-held-out-evaluation-suites) before using them in `training_v1`, even if their seeds match.
+
+`.rsep` episodes and `.rsbt` batches start with the four-byte magic, a little-endian uint32 version and a positive uint32 count, followed by that many unchanged `RSSP` records. `RSBT` v1 ends after the last record. Both `RSEP` v3 and v4 append a compact UTF-8 JSON object at byte `12 + count * 26022`, with sorted keys and no trailing newline. The final eight bytes store a little-endian FNV-1a-64 checksum of all preceding bytes (header, records and JSON). This detects accidental corruption and swapped provenance. It cannot authenticate the source.
 
 Provenance v1 records `version`, `game_seed`, `search_seed`, `start_player` (1 or 2), and the `id` and `fingerprint` of `player1` and `player2`. The `sampling` field is null for fixed decks or contains the resolved sampling settings plus `index`. Replay checks both fingerprints and reproduces sampled selections before accepting any rows. Missing records, extra bytes, incompatible versions and stale or inconsistent metadata fail.
 
-Regenerate RSEP v1 and v2 episodes and their iteration manifests before reuse. The current manifest requires `schema_versions.episode` to be 3. Existing v1 samples, batches and model weights remain compatible.
+The iteration manifest records the versions of newly generated episodes in `schema_versions.episode` and `schema_versions.provenance`. Standalone runs write RSEP v3 with provenance v1. Suite runs write RSEP v4 with provenance v2, which adds the required nonempty `training_suite` string. Readers check that each episode header matches its provenance version. Standalone runs can import either format. Regenerate RSEP v1 and v2 episodes and their iteration manifests before reuse. Existing v1 samples, batches and model weights remain compatible.
 
 Base `pyRosetta.SelfPlayReplay` exposes the same buffer. Both trainers load `.rsbt` through the shared C++ `ReadTrainingBatch` / Python `load_training_batch`; masks are validated before converting to tensors. Replay has no durable checkpoint or background writer: retain completed episode files and pass them to the next iteration.
 
