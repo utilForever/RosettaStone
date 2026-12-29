@@ -38,15 +38,15 @@ UInt ReadWord(std::string_view& bytes)
     return value;
 }
 
-std::uint32_t Version(std::string_view magic)
+std::uint32_t EpisodeVersion(const EpisodeProvenance& provenance)
 {
-    return magic == SelfPlayReplay::EPISODE_MAGIC
+    return provenance.trainingSuite.empty()
                ? SelfPlayReplay::EPISODE_VERSION
-               : SelfPlayReplay::VERSION;
+               : SelfPlayReplay::SUITE_EPISODE_VERSION;
 }
 
-std::string Header(std::string_view magic, std::size_t count,
-                   std::size_t trailerSize = 0)
+std::string Header(std::string_view magic, std::uint32_t version,
+                   std::size_t count, std::size_t trailerSize = 0)
 {
     const auto available =
         std::string().max_size() - SelfPlayReplay::HEADER_SIZE;
@@ -62,14 +62,13 @@ std::string Header(std::string_view magic, std::size_t count,
     bytes.reserve(SelfPlayReplay::HEADER_SIZE +
                   count * SelfPlaySample::BYTE_SIZE + trailerSize);
 
-    WriteWord(bytes, Version(magic));
+    WriteWord(bytes, version);
     WriteWord(bytes, static_cast<std::uint32_t>(count));
 
     return bytes;
 }
 
-std::vector<SelfPlaySample> ReadSamples(std::string_view& bytes,
-                                        std::string_view magic)
+std::uint32_t ReadVersion(std::string_view& bytes, std::string_view magic)
 {
     if (bytes.size() < SelfPlayReplay::HEADER_SIZE || !bytes.starts_with(magic))
     {
@@ -78,11 +77,21 @@ std::vector<SelfPlaySample> ReadSamples(std::string_view& bytes,
 
     bytes.remove_prefix(magic.size());
 
-    if (ReadWord(bytes) != Version(magic))
+    const auto version = ReadWord(bytes);
+
+    if (magic == SelfPlayReplay::EPISODE_MAGIC
+            ? version != SelfPlayReplay::EPISODE_VERSION &&
+                  version != SelfPlayReplay::SUITE_EPISODE_VERSION
+            : version != SelfPlayReplay::VERSION)
     {
         throw std::invalid_argument("Unsupported self-play envelope version");
     }
 
+    return version;
+}
+
+std::vector<SelfPlaySample> ReadSamples(std::string_view& bytes)
+{
     const auto count = ReadWord(bytes);
 
     if (count == 0 || count > bytes.size() / SelfPlaySample::BYTE_SIZE)
@@ -104,7 +113,8 @@ std::vector<SelfPlaySample> ReadSamples(std::string_view& bytes,
 }
 }  // namespace
 
-SelfPlayReplay::SelfPlayReplay(std::size_t capacity) : m_capacity(capacity)
+SelfPlayReplay::SelfPlayReplay(std::size_t capacity, ProvenanceCheck check)
+    : m_capacity(capacity), m_check(check)
 {
     if (capacity == 0)
     {
@@ -125,6 +135,12 @@ std::size_t SelfPlayReplay::GetSize() const
 std::string SelfPlayReplay::SerializeEpisode(
     const SelfPlayEpisodeResult& episode)
 {
+    if (episode.evaluation)
+    {
+        throw std::invalid_argument(
+            "Evaluation games cannot enter training replay");
+    }
+
     const auto& outcomes = episode.outcomes;
 
     if (episode.truncated ||
@@ -140,7 +156,8 @@ std::string SelfPlayReplay::SerializeEpisode(
     EpisodeProvenance::FromJson(provenance);
 
     const auto trailer = provenance.dump();
-    auto bytes = Header(EPISODE_MAGIC, episode.decisions.size(),
+    auto bytes = Header(EPISODE_MAGIC, EpisodeVersion(episode.provenance),
+                        episode.decisions.size(),
                         trailer.size() + sizeof(std::uint64_t));
 
     for (const auto& decision : episode.decisions)
@@ -181,7 +198,8 @@ void SelfPlayReplay::AppendEpisode(const SelfPlayEpisodeResult& episode)
 EpisodeProvenance SelfPlayReplay::AppendEpisode(std::string_view bytes)
 {
     const auto episode = bytes;
-    const auto samples = ReadSamples(bytes, EPISODE_MAGIC);
+    const auto version = ReadVersion(bytes, EPISODE_MAGIC);
+    const auto samples = ReadSamples(bytes);
     constexpr auto checksumSize = sizeof(std::uint64_t);
 
     if (bytes.size() < checksumSize)
@@ -208,6 +226,17 @@ EpisodeProvenance SelfPlayReplay::AppendEpisode(std::string_view bytes)
     }
 
     auto provenance = EpisodeProvenance::FromJson(value);
+
+    if (version != EpisodeVersion(provenance))
+    {
+        throw std::invalid_argument("Episode version and provenance disagree");
+    }
+
+    if (m_check)
+    {
+        m_check(provenance);
+    }
+
     const auto added = std::min(m_capacity, samples.size());
     const auto retained = std::min(m_samples.size(), m_capacity - added);
 
@@ -228,7 +257,7 @@ std::string SelfPlayReplay::SampleBatch(std::size_t batchSize,
         throw std::invalid_argument("Cannot sample empty replay");
     }
 
-    auto bytes = Header(BATCH_MAGIC, batchSize);
+    auto bytes = Header(BATCH_MAGIC, VERSION, batchSize);
     std::mt19937 random(seed);
     std::uniform_int_distribution<std::size_t> index(0, m_samples.size() - 1);
 
@@ -243,7 +272,9 @@ std::string SelfPlayReplay::SampleBatch(std::size_t batchSize,
 std::vector<SelfPlaySample> SelfPlayReplay::DeserializeBatch(
     std::string_view bytes)
 {
-    auto samples = ReadSamples(bytes, BATCH_MAGIC);
+    ReadVersion(bytes, BATCH_MAGIC);
+
+    auto samples = ReadSamples(bytes);
 
     if (!bytes.empty())
     {

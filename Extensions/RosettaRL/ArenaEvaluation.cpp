@@ -8,6 +8,7 @@
 #include <Rosetta/PlayMode/Agents/Arena.hpp>
 #include <RosettaRL/ArtifactUtils.hpp>
 #include <RosettaRL/ModelEvaluator.hpp>
+#include <RosettaRL/Suites.hpp>
 
 #include <limits>
 #include <memory>
@@ -137,6 +138,11 @@ std::string RunArenaEvaluation(const std::filesystem::path& configPath)
         { "draws", result.GetDraws() }, { "losses", result.GetLosses() },
         { "score", result.GetScore() }, { "games", Json::array() }
     };
+
+    if (config.contains("suite"))
+    {
+        report["suite_manifest"] = SuiteManifest();
+    }
 
     for (const auto& game : result.games)
     {

@@ -40,6 +40,63 @@ def native_report(path):
     return json.loads(native.stdout)
 
 
+def test_final_suite_reproduces_held_out_matchup(tmp_path):
+    path = tmp_path / "final.json"
+    path.write_text(
+        json.dumps({"suite": "final_v1", "exploration": 1}), encoding="utf-8"
+    )
+    report = json.loads(run_arena_evaluation(path))
+    assert isinstance(report["config"]["exploration"], float)
+    path.write_text(json.dumps({"suite": "final_v1"}), encoding="utf-8")
+    assert native_report(path) == report
+    final = report["suite_manifest"]["final_v1"]
+    assert report["config"] == {
+        "suite": "final_v1",
+        "candidate": None,
+        **final["settings"],
+    }
+    assert report["config"]["incumbent"] is None
+    mage = supported_deck_manifest(MAGE)
+    warrior = supported_deck_manifest(WARRIOR)
+    assert set(warrior.deck.card_ids()) - set(mage.deck.card_ids()) == set(
+        final["unseen_card_ids"]
+    )
+    games = report["games"]
+    for seed, first, second in zip(
+        final["settings"]["seeds"], games[::2], games[1::2], strict=True
+    ):
+        assert (first["candidate_seat"], second["candidate_seat"]) == (1, 2)
+        assert first["provenance"] == second["provenance"]
+        game = first["provenance"]
+        assert all(game[key] == value for key, value in seed.items())
+        assert (game["player1"]["id"], game["player2"]["id"]) == (MAGE, WARRIOR)
+
+
+def test_final_suite_rejects_overrides(tmp_path):
+    path = tmp_path / "final.json"
+    manifest = Path(__file__).resolve().parents[2] / "Resources/RLSuites/v1.json"
+    suites = json.loads(manifest.read_text(encoding="utf-8"))
+    seeds = suites["final_v1"]["settings"]["seeds"]
+    seeds[0]["game_seed"] = float(seeds[0]["game_seed"])
+    for change in (
+        {"suite": "training_v1"},
+        {"suite": "final_v2"},
+        {"seeds": [{"game_seed": 51000, "search_seed": 52000}]},
+        {"seeds": seeds},
+        {"matchup": {"player1": MAGE, "player2": MAGE}},
+        {"simulations": 2},
+        {"simulations": 4.0},
+        {"exploration": 1.5},
+        {"exploration": True},
+        {"exploration": "1"},
+        {"start_player": 2},
+        {"incumbent": "best.pt"},
+    ):
+        path.write_text(json.dumps({"suite": "final_v1", **change}), encoding="utf-8")
+        with pytest.raises(RuntimeError, match="suite"):
+            run_arena_evaluation(path)
+
+
 def test_model_arena_matches_native_uniform_and_repeats(tmp_path):
     model = PolicyValueNetwork()
     with torch.no_grad():

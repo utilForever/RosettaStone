@@ -272,7 +272,7 @@ TEST_CASE("[SelfPlayEpisode] - RejectsInvalidSampledProvenance")
 
     SUBCASE("Unsupported provenance version")
     {
-        record["version"] = EpisodeProvenance::VERSION + 1;
+        record["version"] = EpisodeProvenance::SUITE_VERSION + 1;
     }
     SUBCASE("Missing game seed")
     {

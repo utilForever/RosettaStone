@@ -51,6 +51,7 @@ struct MatchupSampling
 struct EpisodeProvenance
 {
     static constexpr std::uint32_t VERSION = 1;
+    static constexpr std::uint32_t SUITE_VERSION = 2;
 
     DeckMatchup matchup;
     std::string player1Fingerprint;
@@ -60,6 +61,8 @@ struct EpisodeProvenance
     PlayerType startPlayer = PlayerType::PLAYER1;
     std::optional<MatchupSampling> sampling;
     std::uint32_t index = 0;
+    //! Empty for standalone games and evaluation. Only v2 records a suite.
+    std::string trainingSuite;
 
     nlohmann::json ToJson() const;
     //! Recomputes the sampled pair and both fingerprints before accepting it.
@@ -84,6 +87,7 @@ struct SelfPlayEpisodeConfig
     DeckMatchup matchup;
     std::optional<MatchupSampling> matchupSampling;
     std::uint32_t matchupIndex = 0;
+    std::string trainingSuite;
 
     EpisodeProvenance ResolveProvenance() const;
 };
@@ -105,6 +109,8 @@ struct SelfPlayEpisodeResult
     //! pending (NaN outcome) and cannot be serialized for training.
     std::vector<SelfPlayDecision> decisions;
     EpisodeProvenance provenance;
+    //! Evaluation games are ineligible for training replay.
+    bool evaluation = false;
 };
 
 //! Runs the configured matchup with fresh information-set PUCT per decision.

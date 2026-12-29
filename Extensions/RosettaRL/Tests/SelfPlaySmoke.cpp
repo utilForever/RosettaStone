@@ -31,7 +31,8 @@ int main(int argc, char** argv)
         config.searchSeed = 42;
         config.searchLimits = { 2, 1 };
         config.maxDecisions = 100;
-        config.evaluation = true;
+        config.rootNoise.fraction = 0.0;
+        config.temperatureTurns = 0;
 
         UniformEvaluator evaluator;
         const auto episode = RunSelfPlayEpisode(config, evaluator);

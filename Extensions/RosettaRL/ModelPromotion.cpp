@@ -3,6 +3,7 @@
 #include <RosettaRL/ArenaEvaluation.hpp>
 #include <RosettaRL/ArtifactUtils.hpp>
 #include <RosettaRL/ModelPromotion.hpp>
+#include <RosettaRL/Suites.hpp>
 
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 
@@ -81,7 +82,9 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
                     "Invalid episode provenance checksum");
     }
 
-    PlayMode::SelfPlayReplay verifier(1);
+    const auto check =
+        config.contains("suite") ? CheckTrainingEpisode : nullptr;
+    PlayMode::SelfPlayReplay verifier(1, check);
 
     for (std::size_t i = 0; i < episodes.size(); ++i)
     {
@@ -111,11 +114,18 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
             // Imported games cannot be reconstructed from this run's seeds.
             TORCH_CHECK(hasChecksum, "Cannot verify missing replay episode: ",
                         PathText(path));
-            PlayMode::EpisodeProvenance::FromJson(provenance[i]);
+            const auto record =
+                PlayMode::EpisodeProvenance::FromJson(provenance[i]);
+
+            if (check)
+            {
+                check(record);
+            }
         }
     }
 
     PlayMode::SelfPlayEpisodeConfig episode;
+    episode.trainingSuite = config.value("suite", "");
     episode.matchup = ReadMatchup(config, episode.matchupSampling);
 
     const auto gameSeed = Integer(config, "game_seed", 0, maxSeed - count + 1);
@@ -141,7 +151,7 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
 
 Json CheckManifest(const Json& manifest, const fs::path& base)
 {
-    const auto versions = SchemaVersions();
+    const auto versions = SchemaVersions(manifest.contains("suite_manifest"));
     TORCH_CHECK(manifest.at("format_version").is_number_integer() &&
                     manifest.at("format_version") == ITERATION_VERSION &&
                     manifest.at("status") == "candidate_ready",
@@ -256,6 +266,7 @@ std::string RunModelPromotion(const std::filesystem::path& configPath)
                     !arenaConfig.contains("incumbent"),
                 "Promotion owns the arena candidate and incumbent paths");
 
+    CheckSelectionSuite(manifest, arenaConfig);
     fs::create_directories(best.parent_path());
 
     const PromotionLock lock(lockPath);

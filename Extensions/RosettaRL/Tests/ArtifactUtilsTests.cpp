@@ -6,7 +6,9 @@
 #include <c10/util/Exception.h>
 #include <nlohmann/json.hpp>
 
+#include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 #include <RosettaRL/ArtifactUtils.hpp>
+#include <RosettaRL/Suites.hpp>
 
 #include <fstream>
 #include <iterator>
@@ -17,6 +19,70 @@
 using namespace RosettaStone::RL;
 using namespace RosettaStone::RL::Utils;
 using Json = nlohmann::json;
+
+DOCTEST_TEST_CASE("[Suites] - RejectsReorderedDecksWithUnchangedFingerprints")
+{
+    using RosettaStone::PlayMode::GetSupportedDeckManifest;
+
+    const auto& decks = SuiteManifest().at("decks");
+    auto mage = GetSupportedDeckManifest("fixed_deck_mirror_v1");
+    auto warrior = GetSupportedDeckManifest("wild_warrior_minions_v1");
+
+    DOCTEST_SUBCASE("Training and validation deck")
+    {
+        DOCTEST_REQUIRE(mage.deck.DeleteCard("CS2_029", 2));
+        DOCTEST_REQUIRE(mage.deck.AddCard("CS2_029", 2));
+    }
+    DOCTEST_SUBCASE("Held-out deck")
+    {
+        DOCTEST_REQUIRE(warrior.deck.DeleteCard("CS2_231", 2));
+        DOCTEST_REQUIRE(warrior.deck.AddCard("CS2_231", 2));
+    }
+
+    DOCTEST_CHECK_EQ(decks.at(mage.id), mage.Fingerprint());
+    DOCTEST_CHECK_EQ(decks.at(warrior.id), warrior.Fingerprint());
+    DOCTEST_CHECK_THROWS_WITH_AS(CheckSuiteDecks(decks, mage, warrior),
+                                 doctest::Contains("deck order"), c10::Error);
+}
+
+DOCTEST_TEST_CASE("[Suites] - KeepsV1FixedAndRejectsOverlap")
+{
+    auto manifest = SuiteManifest();
+    const char* expected = "Overlapping suite seed";
+    auto& final = manifest["final_v1"]["settings"];
+    auto& validation = manifest["validation_v1"]["settings"];
+
+    DOCTEST_SUBCASE("Tuning search seed reused for a final game")
+    {
+        final["seeds"][1]["game_seed"] = validation["seeds"][0]["search_seed"];
+    }
+    DOCTEST_SUBCASE("Second training episode reused for validation")
+    {
+        validation["seeds"][0]["game_seed"] = 41001;
+    }
+    DOCTEST_SUBCASE("Second replay batch seed reused for final search")
+    {
+        final["seeds"][0]["search_seed"] = 44001;
+    }
+    DOCTEST_SUBCASE("Held-out deck leaks into validation")
+    {
+        validation["matchup"] = final["matchup"];
+        expected = "Suite must hold out";
+    }
+    DOCTEST_SUBCASE("Deck composition changed")
+    {
+        manifest["decks"]["wild_warrior_minions_v1"] = "changed";
+        expected = "Missing or changed suite deck";
+    }
+    DOCTEST_SUBCASE("A later build changed the final search budget")
+    {
+        final["simulations"] = 2;
+        expected = "Suite v1 manifest changed";
+    }
+
+    DOCTEST_CHECK_THROWS_WITH_AS(CheckSuiteManifest(manifest),
+                                 doctest::Contains(expected), c10::Error);
+}
 
 DOCTEST_TEST_CASE("[ArtifactUtils] - ValidatesNumericTypesAndBounds")
 {

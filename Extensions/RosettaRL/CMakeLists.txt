@@ -20,7 +20,16 @@ separate_arguments(torch_compile_options NATIVE_COMMAND "${TORCH_CXX_FLAGS}")
 # Simulation, search and replay remain in the Torch-free RosettaStone target.
 add_library(RosettaRLModel STATIC
     PolicyValueNetwork.cpp Training.cpp NativeTrainer.cpp ModelEvaluator.cpp
-    TrainingIteration.cpp ArtifactUtils.cpp ArenaEvaluation.cpp ModelPromotion.cpp)
+    TrainingIteration.cpp ArtifactUtils.cpp ArenaEvaluation.cpp ModelPromotion.cpp
+    Suites.cpp)
+
+# Embed the same versioned protocol in the CLI and Python runners.
+set(rl_suites "${RESOURCES_DIR}/RLSuites/v1.json")
+file(READ "${rl_suites}" rl_suites_json)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/SuiteManifest.hpp"
+    CONTENT [[constexpr char SUITE_MANIFEST[] = R"json(@rl_suites_json@)json";]]
+    @ONLY)
+target_include_directories(RosettaRLModel PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 # Identify the environment needed to repeat an archived arena decision.
 get_target_property(rl_engine_sources RosettaStone SOURCES)
@@ -30,7 +39,7 @@ file(GLOB_RECURSE rl_build_inputs
     "${CMAKE_CURRENT_SOURCE_DIR}/*.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Python/*.py")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    ${rl_engine_sources} ${rl_build_inputs} ${RESOURCES_JSONS}
+    ${rl_engine_sources} ${rl_build_inputs} ${RESOURCES_JSONS} "${rl_suites}"
     "${PROJECT_SOURCE_DIR}/.git/HEAD" "${PROJECT_SOURCE_DIR}/.git/index")
 execute_process(COMMAND git rev-parse HEAD
     WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"

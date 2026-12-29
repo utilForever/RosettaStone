@@ -33,6 +33,24 @@ def test_sampled_provenance_round_trip_and_validation():
         assert replay.sample_batch(1, 42) == before
 
 
+def test_training_suite_marker_requires_matching_versions():
+    replay = SelfPlayReplay(1)
+    tagged = {**PROVENANCE, "version": 2, "training_suite": "training_v1"}
+    assert replay.append_episode(episode(1, provenance=tagged, version=4)) == tagged
+    before = replay.sample_batch(1, 42)
+    for version, provenance in (
+        (3, tagged),
+        (4, PROVENANCE),
+        (4, {**tagged, "version": 1}),
+        (4, {**PROVENANCE, "version": 2}),
+        (4, {**tagged, "training_suite": ""}),
+        (4, {**tagged, "training_suite": True}),
+    ):
+        with pytest.raises(ValueError):
+            replay.append_episode(episode(2, provenance=provenance, version=version))
+        assert replay.sample_batch(1, 42) == before
+
+
 def test_rejects_transplanted_episode_provenance_atomically():
     replay = SelfPlayReplay(1)
     first = episode(1)

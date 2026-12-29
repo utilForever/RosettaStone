@@ -7,6 +7,7 @@
 #include <Rosetta/PlayMode/Agents/SelfPlayReplay.hpp>
 #include <Rosetta/PlayMode/Decks/DeckManifest.hpp>
 #include <RosettaRL/PolicyValueNetwork.hpp>
+#include <RosettaRL/Suites.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -82,7 +83,13 @@ Json ReadJson(const fs::path& path, std::string_view description)
 
 Json ReadConfig(const fs::path& path, Json defaults, std::string_view kind)
 {
-    const auto provided = ReadJson(path, std::string(kind) + " config");
+    auto provided = ReadJson(path, std::string(kind) + " config");
+
+    if (provided.contains("suite"))
+    {
+        ApplySuite(provided, kind);
+        defaults["suite"] = provided.at("suite");
+    }
 
     for (const auto& [key, value] : provided.items())
     {
@@ -190,17 +197,26 @@ void WriteJson(const fs::path& path, const Json& value)
     WriteBytes(path, value.dump(2) + "\n");
 }
 
-Json SchemaVersions()
+Json SchemaVersions(bool hasSuite)
 {
     using namespace PlayMode;
 
-    return { { "artifact", PolicyValueNetworkImpl::ARTIFACT_VERSION },
-             { "model", PolicyValueNetworkImpl::MODEL_VERSION },
-             { "observation", ObservationSchema::VERSION },
-             { "policy", PolicySchema::VERSION },
-             { "sample", SelfPlaySample::VERSION },
-             { "replay", SelfPlayReplay::VERSION },
-             { "episode", SelfPlayReplay::EPISODE_VERSION },
-             { "provenance", EpisodeProvenance::VERSION } };
+    Json versions = { { "artifact", PolicyValueNetworkImpl::ARTIFACT_VERSION },
+                      { "model", PolicyValueNetworkImpl::MODEL_VERSION },
+                      { "observation", ObservationSchema::VERSION },
+                      { "policy", PolicySchema::VERSION },
+                      { "sample", SelfPlaySample::VERSION },
+                      { "replay", SelfPlayReplay::VERSION },
+                      { "episode", SelfPlayReplay::EPISODE_VERSION },
+                      { "provenance", EpisodeProvenance::VERSION } };
+
+    if (hasSuite)
+    {
+        versions["episode"] = SelfPlayReplay::SUITE_EPISODE_VERSION;
+        versions["provenance"] = EpisodeProvenance::SUITE_VERSION;
+        versions["suite"] = SuiteManifest().at("format_version");
+    }
+
+    return versions;
 }
 }  // namespace RosettaStone::RL::Utils
