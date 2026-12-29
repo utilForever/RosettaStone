@@ -153,6 +153,31 @@ TEST_CASE("[SelfPlayReplay] - SampledEpisodePreservesProvenance")
              episode.decisions.back().sample.Serialize());
 }
 
+TEST_CASE("[SelfPlayReplay] - PreservesTrainingSuiteInChecksummedEpisodes")
+{
+    SelfPlayEpisodeConfig config;
+    config.trainingSuite = "training_v1";
+
+    auto episode = Episode({ 1 });
+    episode.provenance = config.ResolveProvenance();
+
+    const auto bytes = SelfPlayReplay::SerializeEpisode(episode);
+
+    CHECK_EQ(bytes[4], 4);
+
+    SelfPlayReplay replay(1);
+    const auto record = replay.AppendEpisode(bytes);
+
+    CHECK_EQ(record.trainingSuite, config.trainingSuite);
+    CHECK_EQ(record.ToJson().at("version").get<int>(), 2);
+    CHECK_EQ(record.ToJson().at("training_suite").get<std::string>(),
+             config.trainingSuite);
+
+    config.evaluation = true;
+
+    CHECK_THROWS_AS(config.ResolveProvenance(), std::invalid_argument);
+}
+
 TEST_CASE("[SelfPlayReplay] - RejectsCompletedEvaluationGames")
 {
     SelfPlayEpisodeConfig config;
@@ -379,7 +404,7 @@ TEST_CASE("[SelfPlayReplay] - FramingVersionsAndInterruptedWrites")
     }
     SUBCASE("Unknown envelope version")
     {
-        bytes[4] = 4;
+        bytes[4] = 5;
     }
     SUBCASE("Zero records")
     {

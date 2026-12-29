@@ -252,6 +252,12 @@ MatchupSampling MatchupSampling::FromJson(const Json& settings)
 
 EpisodeProvenance SelfPlayEpisodeConfig::ResolveProvenance() const
 {
+    if (evaluation && !trainingSuite.empty())
+    {
+        throw std::invalid_argument(
+            "Evaluation cannot declare a training suite");
+    }
+
     if (matchupSampling && matchup != DeckMatchup{})
     {
         throw std::invalid_argument(
@@ -267,7 +273,8 @@ EpisodeProvenance SelfPlayEpisodeConfig::ResolveProvenance() const
              searchSeed,
              startPlayer,
              matchupSampling,
-             matchupSampling ? matchupIndex : 0 };
+             matchupSampling ? matchupIndex : 0,
+             trainingSuite };
 }
 
 Json EpisodeProvenance::ToJson() const
@@ -286,30 +293,46 @@ Json EpisodeProvenance::ToJson() const
         settings["index"] = index;
     }
 
-    return { { "version", VERSION },
-             { "game_seed", gameSeed },
-             { "search_seed", searchSeed },
-             { "start_player", startPlayer == PlayerType::PLAYER1 ? 1 : 2 },
-             { "player1",
-               { { "id", matchup.player1DeckID },
-                 { "fingerprint", player1Fingerprint } } },
-             { "player2",
-               { { "id", matchup.player2DeckID },
-                 { "fingerprint", player2Fingerprint } } },
-             { "sampling", settings } };
+    Json record = {
+        { "version", trainingSuite.empty() ? VERSION : SUITE_VERSION },
+        { "game_seed", gameSeed },
+        { "search_seed", searchSeed },
+        { "start_player", startPlayer == PlayerType::PLAYER1 ? 1 : 2 },
+        { "player1",
+          { { "id", matchup.player1DeckID },
+            { "fingerprint", player1Fingerprint } } },
+        { "player2",
+          { { "id", matchup.player2DeckID },
+            { "fingerprint", player2Fingerprint } } },
+        { "sampling", settings }
+    };
+
+    if (!trainingSuite.empty())
+    {
+        record["training_suite"] = trainingSuite;
+    }
+
+    return record;
 }
 
 EpisodeProvenance EpisodeProvenance::FromJson(const Json& value)
 {
     try
     {
-        if (ReadUint32(value, "version") != VERSION)
+        const auto version = ReadUint32(value, "version");
+        SelfPlayEpisodeConfig config;
+
+        if (version == SUITE_VERSION)
+        {
+            config.trainingSuite =
+                value.at("training_suite").get<std::string>();
+        }
+        else if (version != VERSION)
         {
             throw std::invalid_argument(
                 "Unsupported episode provenance version");
         }
 
-        SelfPlayEpisodeConfig config;
         config.gameSeed = ReadUint32(value, "game_seed");
         config.searchSeed = ReadUint32(value, "search_seed");
         config.startPlayer = ReadUint32(value, "start_player") == 1

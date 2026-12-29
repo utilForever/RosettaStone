@@ -19,17 +19,22 @@ class SelfPlayReplay
     static constexpr std::string_view BATCH_MAGIC = "RSBT";
     static constexpr std::uint32_t VERSION = 1;
     static constexpr std::uint32_t EPISODE_VERSION = 3;
+    static constexpr std::uint32_t SUITE_EPISODE_VERSION = 4;
     static constexpr std::size_t HEADER_SIZE = 12;
 
-    explicit SelfPlayReplay(std::size_t capacity);
+    //! The optional check may throw to reject verified provenance before
+    //! inserting or evicting any samples.
+    using ProvenanceCheck = void (*)(const EpisodeProvenance&);
+    explicit SelfPlayReplay(std::size_t capacity,
+                            ProvenanceCheck check = nullptr);
 
     std::size_t GetCapacity() const;
     std::size_t GetSize() const;
 
-    //! Frames all finalized samples from a nonempty, completed episode.
+    //! Frames finalized samples from a nonempty, completed training episode.
     //! Rejects cutoffs, inconsistent outcomes, invalid seats/actions and
-    //! samples. RSEP v3 ends with compact JSON provenance and a 64-bit
-    //! checksum covering the header, samples and provenance together.
+    //! samples. RSEP v4 requires the training suite in the checksummed
+    //! provenance. Standalone episodes retain RSEP v3.
     static std::string SerializeEpisode(const SelfPlayEpisodeResult& episode);
 
     //! Validates the entire episode before changing replay, including records
@@ -47,6 +52,7 @@ class SelfPlayReplay
 
  private:
     std::size_t m_capacity;
+    ProvenanceCheck m_check;
     std::deque<SelfPlaySample> m_samples;
 };
 }  // namespace RosettaStone::PlayMode

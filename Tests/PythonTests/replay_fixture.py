@@ -33,12 +33,12 @@ def fnv1a64(data):
     return checksum
 
 
-def episode(*turns, provenance=PROVENANCE):
+def episode(*turns, provenance=PROVENANCE, version=3):
     records = []
     for turn in turns:
         record = bytearray(GOLDEN.read_bytes())
         struct.pack_into("<i", record, 16, turn)
         records.append(record)
     trailer = json.dumps(provenance, sort_keys=True, separators=(",", ":")).encode()
-    data = HEADER.pack(b"RSEP", 3, len(records)) + b"".join(records) + trailer
+    data = HEADER.pack(b"RSEP", version, len(records)) + b"".join(records) + trailer
     return data + struct.pack("<Q", fnv1a64(data))
