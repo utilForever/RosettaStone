@@ -368,6 +368,7 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
 
     SelfPlayEpisodeResult result;
     result.provenance = config.ResolveProvenance();
+    result.evaluation = config.evaluation;
 
     FixedDeckInformationSet information;
     information.config =

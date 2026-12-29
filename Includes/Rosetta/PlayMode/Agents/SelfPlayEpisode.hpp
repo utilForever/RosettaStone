@@ -105,6 +105,8 @@ struct SelfPlayEpisodeResult
     //! pending (NaN outcome) and cannot be serialized for training.
     std::vector<SelfPlayDecision> decisions;
     EpisodeProvenance provenance;
+    //! Evaluation games are ineligible for training replay.
+    bool evaluation = false;
 };
 
 //! Runs the configured matchup with fresh information-set PUCT per decision.

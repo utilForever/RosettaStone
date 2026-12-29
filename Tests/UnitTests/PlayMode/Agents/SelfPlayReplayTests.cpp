@@ -120,7 +120,8 @@ TEST_CASE("[SelfPlayReplay] - SampledEpisodePreservesProvenance")
     config.gameSeed = 1081;
     config.searchSeed = 42;
     config.startPlayer = PlayerType::PLAYER2;
-    config.evaluation = true;
+    config.rootNoise.fraction = 0.0;
+    config.temperatureTurns = 0;
     config.searchLimits = { 2, 1 };
 
     UniformEvaluator evaluator;
@@ -150,6 +151,30 @@ TEST_CASE("[SelfPlayReplay] - SampledEpisodePreservesProvenance")
     CHECK_EQ(replay.GetSize(), 1);
     CHECK_EQ(replay.SampleBatch(1, 42).substr(SelfPlayReplay::HEADER_SIZE),
              episode.decisions.back().sample.Serialize());
+}
+
+TEST_CASE("[SelfPlayReplay] - RejectsCompletedEvaluationGames")
+{
+    SelfPlayEpisodeConfig config;
+    config.evaluation = true;
+    config.searchLimits = { 2, 1 };
+
+    UniformEvaluator evaluator;
+    const auto episode = RunSelfPlayEpisode(config, evaluator);
+
+    REQUIRE_FALSE(episode.truncated);
+    REQUIRE(episode.evaluation);
+
+    SelfPlayReplay replay(1);
+    replay.AppendEpisode(Episode({ 1 }));
+
+    const auto before = replay.SampleBatch(1, 42);
+
+    CHECK_THROWS_WITH_AS(SelfPlayReplay::SerializeEpisode(episode),
+                         "Evaluation games cannot enter training replay",
+                         std::invalid_argument);
+    CHECK_THROWS_AS(replay.AppendEpisode(episode), std::invalid_argument);
+    CHECK_EQ(replay.SampleBatch(1, 42), before);
 }
 
 TEST_CASE("[SelfPlayReplay] - RejectsInvalidEpisodesAtomically")

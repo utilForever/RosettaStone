@@ -125,6 +125,12 @@ std::size_t SelfPlayReplay::GetSize() const
 std::string SelfPlayReplay::SerializeEpisode(
     const SelfPlayEpisodeResult& episode)
 {
+    if (episode.evaluation)
+    {
+        throw std::invalid_argument(
+            "Evaluation games cannot enter training replay");
+    }
+
     const auto& outcomes = episode.outcomes;
 
     if (episode.truncated ||
