@@ -46,7 +46,7 @@ ArenaResult RunArena(const ArenaConfig& config, BatchedEvaluator& candidate,
     episodeConfig.maxDecisions = config.maxDecisions;
     episodeConfig.evaluation = true;
 
-    ArenaResult result{ config, {} };
+    ArenaResult result{ config, {}, {}, {} };
 
     for (const auto& seed : config.seeds)
     {
@@ -56,6 +56,13 @@ ArenaResult RunArena(const ArenaConfig& config, BatchedEvaluator& candidate,
         for (const auto seat : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
         {
             const bool first = seat == PlayerType::PLAYER1;
+
+            if (config.incumbentPolicyOnly)
+            {
+                episodeConfig.policyOnlySeat =
+                    first ? PlayerType::PLAYER2 : PlayerType::PLAYER1;
+            }
+
             const auto episode =
                 RunSelfPlayEpisode(episodeConfig, first ? candidate : incumbent,
                                    first ? incumbent : candidate);
@@ -63,6 +70,15 @@ ArenaResult RunArena(const ArenaConfig& config, BatchedEvaluator& candidate,
             if (episode.truncated)
             {
                 throw std::runtime_error("Arena game reached maxDecisions");
+            }
+
+            for (const auto& decision : episode.decisions)
+            {
+                auto& agent = decision.player == seat ? result.candidate
+                                                      : result.incumbent;
+
+                ++agent.decisions;
+                agent.decisionSeconds += decision.latencySeconds;
             }
 
             result.games.push_back(

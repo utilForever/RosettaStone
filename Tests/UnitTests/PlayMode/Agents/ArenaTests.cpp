@@ -184,6 +184,51 @@ TEST_CASE("[Arena] - PairedSeedsSwapEvaluatorsWithIdenticalSearchSettings")
     }
 }
 
+TEST_CASE("[Arena] - GreedyIncumbentSkipsSearchInBothSeats")
+{
+    ArenaConfig config;
+    config.seeds = { { 1082, 42 } };
+    config.searchLimits = { 2, 1 };
+    config.incumbentPolicyOnly = true;
+
+    EndTurnEvaluator candidate;
+    EndTurnEvaluator incumbent;
+
+    const auto arena = RunArena(config, candidate, incumbent);
+    REQUIRE_EQ(arena.games.size(), 2);
+
+    const auto decisions = arena.games[0].decisions;
+    REQUIRE_GT(decisions, 1);
+    CHECK_EQ(arena.games[1].decisions, decisions);
+    CHECK_EQ(arena.candidate.decisions, decisions);
+    CHECK_EQ(arena.incumbent.decisions, decisions);
+    CHECK_GE(arena.candidate.decisionSeconds, 0.0);
+    CHECK_GE(arena.incumbent.decisionSeconds, 0.0);
+
+    // Both agents pass. Only the searcher's terminal leaf skips evaluation.
+    CHECK_EQ(candidate.observations.size(), 2 * decisions - 1);
+    REQUIRE_EQ(incumbent.observations.size(), decisions);
+
+    constexpr auto turnNumber = ObservationSchema::TURN_NUMBER;
+    CHECK_EQ(incumbent.observations.front().turn[turnNumber], 2);
+    CHECK_EQ(incumbent.observations[decisions / 2].turn[turnNumber], 1);
+}
+
+TEST_CASE("[Arena] - GreedyPolicyRequiresEvaluationAndAConcreteSeat")
+{
+    SelfPlayEpisodeConfig config;
+    config.policyOnlySeat = PlayerType::PLAYER1;
+
+    UniformEvaluator evaluator;
+    CHECK_THROWS_AS(RunSelfPlayEpisode(config, evaluator),
+                    std::invalid_argument);
+
+    config.evaluation = true;
+    config.policyOnlySeat = PlayerType::RANDOM;
+    CHECK_THROWS_AS(RunSelfPlayEpisode(config, evaluator),
+                    std::invalid_argument);
+}
+
 TEST_CASE("[Arena] - UniformBaselineIsReproducibleWithoutAmbientRandomness")
 {
     ArenaConfig config;
