@@ -23,38 +23,27 @@ using Json = nlohmann::json;
 using namespace Utils;
 using namespace PlayMode;
 
-Json ReadConfig(const fs::path& path)
+Json ReadArenaConfig(const fs::path& path, std::string_view kind)
 {
-    auto config = Utils::ReadConfig(path,
-                                    { { "candidate", nullptr },
-                                      { "incumbent", nullptr },
-                                      { "matchup", nullptr },
-                                      { "matchup_sampling", nullptr },
-                                      { "seeds", Json::array() },
-                                      { "simulations", 32 },
-                                      { "max_depth", 8 },
-                                      { "max_decisions", 512 },
-                                      { "exploration", 1.0 },
-                                      { "start_player", 1 } },
-                                    "arena");
+    Json defaults = {
+        { "matchup", nullptr },     { "matchup_sampling", nullptr },
+        { "seeds", Json::array() }, { "simulations", 32 },
+        { "max_depth", 8 },         { "max_decisions", 512 },
+        { "exploration", 1.0 },     { "start_player", 1 }
+    };
 
-    for (const char* key : { "candidate", "incumbent" })
+    if (kind == "comparison")
     {
-        auto& value = config[key];
-
-        if (!value.is_null())
-        {
-            TORCH_CHECK(value.is_string() &&
-                            !value.get_ref<const std::string&>().empty(),
-                        key, " must be a nonempty weights path or null");
-
-            const auto modelPath =
-                fs::canonical(fs::absolute(path).parent_path() /
-                              Utf8Path(value.get_ref<const std::string&>()));
-            value = PathText(modelPath);
-        }
+        defaults["candidate_manifest"] = nullptr;
+        defaults["previous_manifests"] = Json::array();
+    }
+    else
+    {
+        defaults["candidate"] = nullptr;
+        defaults["incumbent"] = nullptr;
     }
 
+    auto config = Utils::ReadConfig(path, std::move(defaults), kind);
     const auto& seeds = config["seeds"];
     TORCH_CHECK(seeds.is_array() && !seeds.empty(),
                 "Arena seeds must be a nonempty array");
@@ -84,6 +73,16 @@ Json ReadConfig(const fs::path& path)
     return config;
 }
 
+PolicyValueNetwork LoadModel(const fs::path& weights)
+{
+    PolicyValueNetwork model;
+
+    model->to(torch::kCPU, torch::kFloat32);
+    model->LoadWeights(weights);
+
+    return model;
+}
+
 std::unique_ptr<BatchedEvaluator> LoadEvaluator(const Json& weights)
 {
     if (weights.is_null())
@@ -91,26 +90,14 @@ std::unique_ptr<BatchedEvaluator> LoadEvaluator(const Json& weights)
         return std::make_unique<UniformEvaluator>();
     }
 
-    PolicyValueNetwork model;
-    model->to(torch::kCPU, torch::kFloat32);
-    model->LoadWeights(Utf8Path(weights.get<std::string>()));
-
-    return std::make_unique<ModelEvaluator>(std::move(model));
+    return std::make_unique<ModelEvaluator>(
+        LoadModel(Utf8Path(weights.get<std::string>())));
 }
-}  // namespace
 
-std::string RunArenaEvaluation(const std::filesystem::path& configPath)
+ArenaConfig MakeArena(Json& config)
 {
-    auto config = ReadConfig(configPath);
-
     ArenaConfig arena;
     arena.matchup = ReadMatchup(config, arena.matchupSampling);
-
-    at::set_num_threads(1);
-
-    auto candidate = LoadEvaluator(config["candidate"]);
-    auto incumbent = LoadEvaluator(config["incumbent"]);
-
     arena.startPlayer = config["start_player"].get<int>() == 1
                             ? PlayerType::PLAYER1
                             : PlayerType::PLAYER2;
@@ -125,24 +112,37 @@ std::string RunArenaEvaluation(const std::filesystem::path& configPath)
                                 seed["search_seed"].get<unsigned int>() });
     }
 
-    const auto result = RunArena(arena, *candidate, *incumbent);
+    return arena;
+}
+
+Json ArenaReport(const ArenaConfig& arena, const Json& config, int version)
+{
     const auto& matchup = arena.matchup;
     const auto fixture = arena.matchupSampling ? "sampled_matchup_v1"
                          : matchup.player1DeckID == matchup.player2DeckID
                              ? matchup.player1DeckID
                              : "fixed_deck_matchup_v1";
-    Json report = {
-        { "format_version", 2 },        { "fixture", fixture },
-        { "config", config },           { "root_noise", false },
-        { "temperature", 0.0 },         { "wins", result.GetWins() },
-        { "draws", result.GetDraws() }, { "losses", result.GetLosses() },
-        { "score", result.GetScore() }, { "games", Json::array() }
-    };
+    Json report = { { "format_version", version },
+                    { "fixture", fixture },
+                    { "config", config },
+                    { "root_noise", false },
+                    { "temperature", 0.0 } };
 
     if (config.contains("suite"))
     {
         report["suite_manifest"] = SuiteManifest();
     }
+
+    return report;
+}
+
+Json GameResults(const ArenaResult& result)
+{
+    Json report = { { "wins", result.GetWins() },
+                    { "draws", result.GetDraws() },
+                    { "losses", result.GetLosses() },
+                    { "score", result.GetScore() },
+                    { "games", Json::array() } };
 
     for (const auto& game : result.games)
     {
@@ -157,6 +157,40 @@ std::string RunArenaEvaluation(const std::filesystem::path& configPath)
                                                              : "loss" },
               { "decisions", game.decisions } });
     }
+
+    return report;
+}
+}  // namespace
+
+std::string RunArenaEvaluation(const std::filesystem::path& configPath)
+{
+    auto config = ReadArenaConfig(configPath, "arena");
+    const auto base = fs::absolute(configPath).parent_path();
+
+    for (const char* key : { "candidate", "incumbent" })
+    {
+        auto& value = config[key];
+
+        if (!value.is_null())
+        {
+            TORCH_CHECK(value.is_string() &&
+                            !value.get_ref<const std::string&>().empty(),
+                        key, " must be a nonempty weights path or null");
+
+            value = PathText(fs::canonical(
+                base / Utf8Path(value.get_ref<const std::string&>())));
+        }
+    }
+
+    const auto arena = MakeArena(config);
+
+    at::set_num_threads(1);
+
+    auto candidate = LoadEvaluator(config["candidate"]);
+    auto incumbent = LoadEvaluator(config["incumbent"]);
+
+    auto report = ArenaReport(arena, config, 2);
+    report.update(GameResults(RunArena(arena, *candidate, *incumbent)));
 
     return report.dump(2) + "\n";
 }
