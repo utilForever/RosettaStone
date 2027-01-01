@@ -12,7 +12,14 @@ if "ROSETTA_RL_CLI" not in os.environ:
 
 import torch
 from pyRosetta import supported_deck_manifest
-from pyRosettaRL import PolicyValueNetwork, run_arena_evaluation
+from pyRosettaRL import (
+    PolicyValueNetwork,
+    run_agent_comparison,
+    run_arena_evaluation,
+    run_training_iteration,
+)
+from replay_fixture import fnv1a64
+from torch_fixture import unchanged_torch_state
 
 MAGE = "fixed_deck_mirror_v1"
 WARRIOR = "wild_warrior_minions_v1"
@@ -38,6 +45,146 @@ def native_report(path):
         encoding="utf-8",
     )
     return json.loads(native.stdout)
+
+
+def test_compare_uses_one_validation_schedule_and_actual_training_cost(tmp_path):
+    path = tmp_path / "비교.json"
+
+    def write(**settings):
+        path.write_text(json.dumps(settings), encoding="utf-8")
+        return path
+
+    def train(name, best=None):
+        config = write(
+            suite="training_v1",
+            output_dir=name,
+            best_model=best,
+            simulations=2,
+            max_depth=1,
+            batch_size=4,
+            replay_capacity=1,
+        )
+        manifest = run_training_iteration(config, "cpp")
+        return json.loads(Path(manifest).read_text(encoding="utf-8"))
+
+    first = train("first")
+    second = train("second", first["candidate"])
+    settings = {
+        "suite": "validation_v1",
+        "candidate_manifest": "second/manifest.json",
+        "previous_manifests": ["first/manifest.json"],
+    }
+    for change in (
+        {"suite": "final_v1"},
+        {"simulations": 2},
+        {"previous_manifests": ["second/manifest.json"]},
+        {"incumbent": None},
+    ):
+        with pytest.raises(RuntimeError):
+            run_agent_comparison(write(**{**settings, **change}))
+
+    # This fails after loading both weight files from the resumed iteration.
+    with (
+        unchanged_torch_state(),
+        pytest.raises(RuntimeError, match="previous_manifests"),
+    ):
+        run_agent_comparison(write(**{**settings, "previous_manifests": []}))
+
+    # The checksummed starting weights of a resumed run are a trained model.
+    mislabeled = {**second, "config": {**second["config"], "best_model": None}}
+    manifest = "second/mislabeled.json"
+    (tmp_path / manifest).write_text(json.dumps(mislabeled), encoding="utf-8")
+    with unchanged_torch_state(), pytest.raises(RuntimeError, match="training_seed"):
+        run_agent_comparison(write(suite="validation_v1", candidate_manifest=manifest))
+
+    # Valid Torch archives can still be the wrong weights for this run.
+    for run, key, replacement in (
+        (first, "initial_model", first["candidate"]),
+        (second, "candidate", first["candidate"]),
+    ):
+        weights = Path(run[key])
+        saved = weights.read_bytes()
+        assert run["weight_checksums"][key] == fnv1a64(saved)
+        weights.write_bytes(Path(replacement).read_bytes())
+        with pytest.raises(RuntimeError, match=f"{key} weight checksum"):
+            run_agent_comparison(write(**settings))
+        weights.write_bytes(saved)
+
+    # Even a valid checksum does not establish the parent relationship.
+    checkpoint = Path(first["candidate"])
+    original = checkpoint.read_bytes()
+    checkpoint.write_bytes(Path(first["initial_model"]).read_bytes())
+    changed = {
+        **first,
+        "weight_checksums": {
+            **first["weight_checksums"],
+            "candidate": first["weight_checksums"]["initial_model"],
+        },
+    }
+    parent = tmp_path / "first/manifest.json"
+    parent.write_text(json.dumps(changed), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="starting weights"):
+        run_agent_comparison(write(**settings))
+    parent.write_text(json.dumps(first), encoding="utf-8")
+    checkpoint.write_bytes(original)
+
+    with unchanged_torch_state():
+        report = json.loads(run_agent_comparison(write(**settings)))
+    assert checkpoint.read_bytes() == original
+    assert report["format_version"] == 1
+    assert report["root_noise"] is False and report["temperature"] == 0
+    validation = report["suite_manifest"]["validation_v1"]["settings"]
+    assert all(report["config"][k] == v for k, v in validation.items())
+    agents = report["agents"]
+    assert agents["initialized"]["weights"] == first["initial_model"]
+    assert agents["uniform_policy_v1"]["weights"] is None
+    for name, run in (("previous_1", first), ("trained", second)):
+        assert agents[name]["weights"] == run["candidate"]
+        assert agents[name]["config"] == run["config"]
+        assert agents[name]["compute"] == run["compute"]
+        assert run["compute"]["environment_interactions"] > run["replay_size"]
+
+    rows = report["comparisons"]
+    baseline = native_report(
+        write(suite="validation_v1", candidate=second["candidate"])
+    )
+    assert [(r["effect"], r["candidate"], r["incumbent"]) for r in rows] == [
+        ("initialization", "initialized", "uniform_policy_v1"),
+        ("search", "initialized", "initialized"),
+        ("search", "trained", "trained"),
+        ("learning", "trained", "initialized"),
+        ("baseline", "trained", "uniform_policy_v1"),
+        ("checkpoint", "trained", "previous_1"),
+        ("baseline", "previous_1", "uniform_policy_v1"),
+    ]
+    assert rows[4]["games"] == baseline["games"]
+    assert report["elapsed_seconds"] >= sum(
+        r["compute"]["elapsed_seconds"] for r in rows
+    )
+    for row in rows:
+        games = row["games"]
+        for game, reference in zip(games, baseline["games"], strict=True):
+            assert game["provenance"] == reference["provenance"]
+            assert game["candidate_seat"] == reference["candidate_seat"]
+        assert row["wins"] + row["draws"] + row["losses"] == len(games)
+        assert row["score"] == (row["wins"] + row["draws"] / 2) / len(games)
+        cost = row["compute"]
+        decisions = sum(game["decisions"] for game in games)
+        assert cost["environment_interactions"] == decisions
+        assert (
+            cost["candidate"]["decisions"] + cost["incumbent"]["decisions"] == decisions
+        )
+        for role in ("candidate", "incumbent"):
+            stats = cost[role]
+            greedy = row["effect"] == "search" and role == "incumbent"
+            budget = 0 if greedy else validation["simulations"]
+            assert stats["mode"] == ("greedy_policy" if greedy else "mcts")
+            assert stats["simulations_per_decision"] == budget
+            assert stats["simulations"] == budget * stats["decisions"]
+            assert 0 < stats["decision_seconds"] <= cost["elapsed_seconds"]
+            assert stats["mean_decision_ms"] == pytest.approx(
+                1000 * stats["decision_seconds"] / stats["decisions"]
+            )
 
 
 def test_final_suite_reproduces_held_out_matchup(tmp_path):

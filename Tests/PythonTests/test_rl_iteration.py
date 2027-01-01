@@ -6,7 +6,6 @@ import os
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -20,6 +19,7 @@ from pyRosettaRL import PolicyValueNetwork, load_training_batch, run_training_it
 from replay_fixture import fnv1a64
 from rosetta_rl_iteration import run_iteration
 from rosetta_rl_trainer import train
+from torch_fixture import unchanged_torch_state
 
 MAGE = "fixed_deck_mirror_v1"
 WARRIOR = "wild_warrior_minions_v1"
@@ -333,26 +333,6 @@ def test_invalid_trainer_losses_never_publish_candidate(native_run, tmp_path, lo
     assert not (tmp_path / "invalid-losses").exists()
     assert not (tmp_path / "invalid-losses.pending").exists()
     assert_preserved(snapshot)
-
-
-@contextmanager
-def unchanged_torch_state():
-    original_threads = torch.get_num_threads()
-    original_rng = torch.get_rng_state()
-    original_dtype = torch.get_default_dtype()
-    try:
-        torch.set_num_threads(2)
-        torch.default_generator.manual_seed(1337)
-        torch.set_default_dtype(torch.float64)
-        rng = torch.get_rng_state()
-        yield
-        assert torch.get_num_threads() == 2
-        assert torch.equal(torch.get_rng_state(), rng)
-        assert torch.get_default_dtype() == torch.float64
-    finally:
-        torch.set_num_threads(original_threads)
-        torch.set_rng_state(original_rng)
-        torch.set_default_dtype(original_dtype)
 
 
 def assert_invalid_replay_rejected(root, previous, data):
