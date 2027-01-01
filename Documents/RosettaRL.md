@@ -237,7 +237,7 @@ Callers constructing [`FixedDeckInformationSet`](../Includes/Rosetta/PlayMode/Ga
 
 Search, root noise and action sampling have separate random streams. The ambient game RNG is preserved.
 
-Self-play mixes Dirichlet noise into legal root priors once. Alpha must be finite in `(0,1000]`, the fraction in `[0,1]`; zero fraction disables noise. During game turns `1..temperatureTurns`, actions use `visits^(1/temperature)`. Zero temperature or later turns choose most visits, then highest prior, then lowest policy index. The schedule counts player turns, not decisions. Policy targets always retain normalized visit counts. Evaluation disables both noise and sampling. See [InformationSetSearch.hpp](../Includes/Rosetta/PlayMode/Agents/InformationSetSearch.hpp) for search controls.
+Self-play mixes Dirichlet noise into legal root priors once. Alpha must be finite in `(0,1000]`, the fraction in `[0,1]`; zero fraction disables noise. During game turns `1..temperatureTurns`, actions use `visits^(1/temperature)`. Zero temperature or later turns choose most visits, then highest prior, then lowest policy index. The schedule counts player turns, not decisions. Training targets retain normalized visit counts. Evaluation disables both noise and sampling. See [InformationSetSearch.hpp](../Includes/Rosetta/PlayMode/Agents/InformationSetSearch.hpp) for search controls.
 
 At least two simulations and positive depth/decision limits are required. A cutoff leaves pending NaN outcomes and cannot enter training; a terminal action exactly at the limit is complete. Each finalized decision is labeled by its saved acting seat: `+1` win, `0` draw, `-1` loss. Execution is single-threaded.
 
@@ -340,7 +340,11 @@ Paths resolve relative to the config file, resolving symlinks before `..`. Unkno
 
 Counts are positive integers except `temperature_turns`, which may be zero. Seeds and their per-episode/per-batch increments must fit uint32. Exploration and temperature are finite and nonnegative. A supplied missing/invalid `best_model` is an error. Player 1 starts every episode of the [selected matchup](#selecting-a-matchup). The example favors smoke speed. Defaults use deeper search and exploration. Exact validation lives in [TrainingIteration.cpp](../Extensions/RosettaRL/TrainingIteration.cpp).
 
-The runner snapshots `initial.pt`, generates complete episodes, rebuilds bounded replay, samples batches and trains `candidate.pt`. It validates the candidate before publishing `manifest.json` with `status: "candidate_ready"`, resolved paths/config, schema versions, seeds, replay size and final pre-update losses. Custom Python callbacks must write the shared candidate format and return finite `(policy, value, total)` losses. A weights file alone does not indicate success; consume the published manifest and validate weights when loading.
+The runner snapshots `initial.pt`, generates complete episodes, rebuilds bounded replay, samples batches and trains `candidate.pt`. It validates the candidate before publishing `manifest.json` with `status: "candidate_ready"`, resolved paths/config, schema versions, seeds, replay size and final pre-update losses. Custom Python callbacks must leave `initial.pt` unchanged, write the shared candidate format and return finite `(policy, value, total)` losses. The runner aborts publication if the initial weights change.
+
+Use the published manifest to confirm success and validate weights when loading them. New v2 manifests store unsigned FNV-1a-64 checksums of the raw files in `weight_checksums.initial_model` and `weight_checksums.candidate`. Comparison checks each weight file it loads. Promotion checks the staged candidate. These checks detect accidental replacement.
+
+Before using a run with `best_model: null` as the initialization baseline, comparison recreates the CPU float32 model from `training_seed` and checks its parameters against `initial.pt`, even when the file checksum matches. Use the same Torch runtime for this check. For older manifests without checksums, the original candidate bytes cannot be verified retroactively.
 
 The runner validates every imported episode before setting Torch threads, seeding the generator or creating a model. Manifest v2 pairs `episode_provenance[i]` with `episodes[i]`, listing imports in input order before new episodes. The `episode_seeds` list covers only newly generated games.
 
@@ -374,6 +378,45 @@ build/rl-python/bin/RosettaRL arena arena.json > arena-result.json
 Each seed runs the candidate in player 1 then player 2, retaining the [deck assigned to each seat](#selecting-a-matchup), starting player, shuffles and shared search budget. Each actor uses its own evaluator throughout search, including simulated opponent turns. Root noise and action sampling are disabled. Inference uses eval/no-grad with CPU autocast temporarily disabled.
 
 Arena report v2 contains resolved settings, each game's `provenance`, seed, seat and outcome, and candidate-relative `score = (wins + 0.5 * draws) / games`. The `fixture` field gives the shared deck ID for fixed mirrors, `fixed_deck_matchup_v1` for different fixed decks or `sampled_matchup_v1` for sampled pairs. Any cutoff fails the run. Arena never modifies weights.
+
+## Comparing agents
+
+Run `RosettaRL compare compare.json` or `pyRosettaRL.run_agent_comparison(config_path)` to evaluate several agents on the same paired schedule. For example, train two `training_v1` iterations, starting the second from the first candidate. Save this as `compare.json`.
+
+```json
+{
+  "suite": "validation_v1",
+  "candidate_manifest": "second/manifest.json",
+  "previous_manifests": ["first/manifest.json"]
+}
+```
+
+For a single iteration from seeded initialization, omit `previous_manifests`. For resumed training, list the parent iterations from newest to oldest back to the seeded run. The runner checks that each saved `initial.pt` matches the preceding candidate's parameters, even if the live best model has changed. Additional previous checkpoints can follow. The comparison reads the published iteration manifests and weights without promoting a model or adding evaluation games to replay.
+
+Use `validation_v1` for suite runs. Reserve `final_v1` for the selected model. For standalone iterations, omit `suite` and provide the [arena settings](#paired-seat-arena-evaluation) including `seeds`. Both seats keep the same decks, starter and game/search seeds across comparisons. Every search uses the same limits, exploration and information rules. A cutoff or invalid input fails the whole comparison.
+
+Comparison runs with one Torch CPU thread. On success or failure, it restores the caller's thread count, CPU random generator state and default dtype.
+
+Each row in `comparisons` reports games, wins, draws, losses and score from the left agent's perspective.
+
+| `effect`         | Candidate                                               | Incumbent                                                        |
+| ---------------- | ------------------------------------------------------- | ---------------------------------------------------------------- |
+| `initialization` | Initialized network with MCTS                           | Uniform-policy, zero-value MCTS                                  |
+| `search`         | Initialized or trained network with MCTS                | Same weights, highest legal policy probability, zero simulations |
+| `learning`       | Trained candidate with MCTS                             | Its original initialized network with MCTS                       |
+| `checkpoint`     | Trained candidate with MCTS                             | Each previous candidate with MCTS                                |
+| `baseline`       | Trained candidate or each previous checkpoint with MCTS | Uniform-policy, zero-value MCTS                                  |
+
+The `search` rows break policy ties by lowest legal index. Read the other rows at the recorded search budget. Four games per validation row are useful for checking the workflow but cannot establish a strength improvement.
+
+- `agents` records each checkpoint's training config and per-iteration `compute`. `environment_interactions` counts real decisions in new self-play games before replay eviction. Imported games add zero. `training_samples` counts sampled rows including repeats (`training_steps × batch_size`). `training_seconds` covers the trainer call and `elapsed_seconds` covers the iteration through candidate validation. Older v2 manifests need their generated episodes to recover counts and report unavailable times as `null`.
+- Each row's `compute` reports arena wall time and real decisions across both seats. Per-agent statistics include simulation budgets and totals, decision count, total decision time and `mean_decision_ms`. Timing starts with observation and ends after action decoding, before applying the action. The top-level `elapsed_seconds` also includes loading and checking artifacts. Wall times vary across runs.
+
+When a manifest includes `compute`, comparison and promotion both require an integer `training_samples` equal to `training_steps × batch_size` and finite times satisfying `0 ≤ training_seconds ≤ elapsed_seconds`. Both checks run before evaluation.
+
+Both runners check the recorded interaction total against the decisions in every available generated episode. With all files present, the total must match exactly. Each missing game adds between 1 and `min(max_decisions, 2^32 - 1)` decisions to the allowed range. The upper bound reflects the RSEP row count limit.
+
+The recorded `replay_size` must also equal `min(replay_capacity, imported rows + environment_interactions)`. Each missing import contributes between 1 and `2^32 - 1` rows to this check. With no imports, a buffer below capacity gives the exact interaction total even if some generated files are missing. A full buffer gives a lower bound.
 
 ## Safe model promotion
 
