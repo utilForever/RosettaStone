@@ -39,6 +39,14 @@ std::uint64_t WeightChecksum(const std::filesystem::path& path);
 void CheckWeightChecksum(const nlohmann::json& manifest, const char* key,
                          const std::filesystem::path& path);
 
+//! Validate the training and search settings and return the sampled row count.
+std::uint64_t CheckTrainingBudget(const nlohmann::json& config);
+
+//! Check the recorded cost even for partial archives. Return the exact number
+//! of new decisions only when every generated episode is available.
+std::optional<std::uint64_t> CheckCandidateManifest(
+    const nlohmann::json& manifest, const std::filesystem::path& base);
+
 nlohmann::json ReadJson(const std::filesystem::path& path,
                         std::string_view description);
 nlohmann::json ReadConfig(const std::filesystem::path& path,

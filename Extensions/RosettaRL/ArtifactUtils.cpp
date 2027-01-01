@@ -14,6 +14,7 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 
 namespace RosettaStone::RL::Utils
 {
@@ -87,6 +88,18 @@ void CheckWeightChecksum(const Json& manifest, const char* key,
     TORCH_CHECK(sums.contains(key) && sums.at(key).is_number_unsigned() &&
                     sums.at(key).get<std::uint64_t>() == WeightChecksum(path),
                 "Invalid ", key, " weight checksum: ", PathText(path));
+}
+
+std::uint64_t CheckTrainingBudget(const Json& config)
+{
+    constexpr auto maxSize = std::numeric_limits<std::size_t>::max();
+    Integer(config, "simulations", 2, maxSize);
+    Integer(config, "max_depth", 1, maxSize);
+    Real(config, "exploration", 0.0, std::numeric_limits<double>::max());
+
+    constexpr auto maxCount = std::numeric_limits<std::uint32_t>::max();
+    return Integer(config, "training_steps", 1, maxCount) *
+           Integer(config, "batch_size", 1, maxCount);
 }
 
 std::uint64_t EpisodeProvenanceChecksum(const Json& manifest)
