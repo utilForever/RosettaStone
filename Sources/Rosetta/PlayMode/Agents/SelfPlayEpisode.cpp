@@ -8,6 +8,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -389,6 +391,14 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
             "Invalid self-play search or safety limits");
     }
 
+    if (config.policyOnlySeat != PlayerType::INVALID &&
+        (!config.evaluation || (config.policyOnlySeat != PlayerType::PLAYER1 &&
+                                config.policyOnlySeat != PlayerType::PLAYER2)))
+    {
+        throw std::invalid_argument(
+            "Policy-only play needs an evaluation seat");
+    }
+
     SelfPlayEpisodeResult result;
     result.provenance = config.ResolveProvenance();
     result.evaluation = config.evaluation;
@@ -418,6 +428,11 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
     while (game.GetOutcome(PlayerType::PLAYER1) == PlayState::PLAYING &&
            result.decisions.size() < config.maxDecisions)
     {
+        using Clock = std::chrono::steady_clock;
+
+        const auto start =
+            config.evaluation ? Clock::now() : Clock::time_point{};
+
         information.actingPlayer = game.GetCurrentPlayer()->playerType;
         information.observation = EncodeObservation(game.GetGame());
 
@@ -430,28 +445,63 @@ SelfPlayEpisodeResult RunSelfPlayEpisode(const SelfPlayEpisodeConfig& config,
 
         const PolicyActions policy(game.GetGame());
         auto& evaluator = seat == 0 ? player1Evaluator : player2Evaluator;
-        const auto search = SearchInformationSet(
-            information, evaluator, config.searchLimits,
-            static_cast<unsigned int>(searchSeeds()), config.exploration,
-            config.evaluation ? std::nullopt
-                              : std::make_optional(config.rootNoise));
+        // Keep the seed stream indexed by real decision even without search.
+        const auto seed = static_cast<unsigned int>(searchSeeds());
+        const bool policyOnly =
+            information.actingPlayer == config.policyOnlySeat;
 
-        const auto turn = static_cast<std::size_t>(
-            information.observation.turn[ObservationSchema::TURN_NUMBER]);
-        const double temperature =
-            !config.evaluation && turn <= config.temperatureTurns
-                ? config.temperature
-                : 0.0;
-        const auto index =
-            search.SampleRootAction(temperature, actionRandom).value();
+        InformationSetSearchResult search;
+        std::size_t index;
+
+        if (policyOnly)
+        {
+            const EvaluationInput input{ information.observation,
+                                         policy.GetLegalMask() };
+            const auto batch = evaluator.Evaluate({ &input, 1 });
+            const auto& priors = batch.front().priors;
+
+            index = std::ranges::max_element(priors) - priors.begin();
+        }
+        else
+        {
+            search = SearchInformationSet(
+                information, evaluator, config.searchLimits, seed,
+                config.exploration,
+                config.evaluation ? std::nullopt
+                                  : std::make_optional(config.rootNoise));
+
+            const auto turn = static_cast<std::size_t>(
+                information.observation.turn[ObservationSchema::TURN_NUMBER]);
+            const double temperature =
+                !config.evaluation && turn <= config.temperatureTurns
+                    ? config.temperature
+                    : 0.0;
+
+            index = search.SampleRootAction(temperature, actionRandom).value();
+        }
+
         const auto action = policy.Decode(index);
-        SelfPlaySample sample{
-            FlattenObservation(information.observation), policy.GetLegalMask(),
-            NormalizeVisitCounts(policy.GetLegalMask(), search.actions)
-        };
+        const double latency =
+            config.evaluation
+                ? std::chrono::duration<double>(Clock::now() - start).count()
+                : 0.0;
+
+        SelfPlaySample sample{ FlattenObservation(information.observation),
+                               policy.GetLegalMask() };
+
+        if (policyOnly)
+        {
+            sample.policyTarget[index] = 1.0f;
+        }
+        else
+        {
+            sample.policyTarget =
+                NormalizeVisitCounts(sample.legalMask, search.actions);
+        }
 
         ApplySelfPlayAction(game, action, information.observation);
-        result.decisions.push_back({ information.actingPlayer, index, sample });
+        result.decisions.push_back(
+            { information.actingPlayer, index, sample, latency });
 
         if (game.GetOutcome(PlayerType::PLAYER1) != PlayState::PLAYING)
         {
