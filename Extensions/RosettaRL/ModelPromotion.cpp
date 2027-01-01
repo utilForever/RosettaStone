@@ -283,6 +283,7 @@ std::string RunModelPromotion(const std::filesystem::path& configPath)
     try
     {
         fs::copy_file(candidate, staging / "candidate.pt");
+        CheckWeightChecksum(manifest, "candidate", staging / "candidate.pt");
 
         const bool hasIncumbent = Exists(best);
 

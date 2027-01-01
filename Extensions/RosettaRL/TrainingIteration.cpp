@@ -238,6 +238,7 @@ std::filesystem::path RunTrainingIteration(
 
         initial->SaveWeights(staging / "initial.pt");
 
+        const auto initialChecksum = WeightChecksum(staging / "initial.pt");
         ModelEvaluator evaluator(initial);
 
         episodeConfig.searchLimits = { config["simulations"].get<std::size_t>(),
@@ -316,6 +317,9 @@ std::filesystem::path RunTrainingIteration(
                                               staging / "candidate.pt");
         const Seconds trainingTime = Clock::now() - trainingStarted;
 
+        TORCH_CHECK(WeightChecksum(staging / "initial.pt") == initialChecksum,
+                    "Trainer changed initial weights");
+
         for (const auto loss : losses)
         {
             TORCH_CHECK(std::isfinite(loss), "Non-finite iteration loss");
@@ -330,6 +334,10 @@ std::filesystem::path RunTrainingIteration(
         candidate->to(torch::kCPU, torch::kFloat32);
         candidate->LoadWeights(staging / "candidate.pt");
 
+        manifest["weight_checksums"] = {
+            { "initial_model", initialChecksum },
+            { "candidate", WeightChecksum(staging / "candidate.pt") }
+        };
         manifest["compute"] = {
             { "environment_interactions", interactions },
             { "training_samples",

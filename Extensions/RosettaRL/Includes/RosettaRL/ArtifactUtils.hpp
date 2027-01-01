@@ -35,6 +35,9 @@ std::filesystem::path ReadPath(const nlohmann::json& value,
 nlohmann::json AppendReplayEpisode(PlayMode::SelfPlayReplay& replay,
                                    const std::filesystem::path& path);
 std::uint64_t EpisodeProvenanceChecksum(const nlohmann::json& manifest);
+std::uint64_t WeightChecksum(const std::filesystem::path& path);
+void CheckWeightChecksum(const nlohmann::json& manifest, const char* key,
+                         const std::filesystem::path& path);
 
 nlohmann::json ReadJson(const std::filesystem::path& path,
                         std::string_view description);

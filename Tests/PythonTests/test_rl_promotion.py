@@ -309,6 +309,13 @@ def test_suite_candidate_uses_only_validation_for_selection(
     config["arena"] = {"suite": "validation_v1"}
     write_json(path, config)
 
+    checksums = manifest["weight_checksums"]
+    changed = {**checksums, "candidate": checksums["candidate"] + 1}
+    write_json(manifest_path, {**manifest, "weight_checksums": changed})
+    with pytest.raises(RuntimeError, match="candidate weight checksum"):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
     # Keep the archive checksum valid so only the suite check can reject it.
     validation_seed = suites["validation_v1"]["settings"]["seeds"][0]
     for record in (legacy_game, {**imported, **validation_seed}):

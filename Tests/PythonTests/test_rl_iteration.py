@@ -19,6 +19,7 @@ from pyRosetta import supported_deck_manifest
 from pyRosettaRL import PolicyValueNetwork, load_training_batch, run_training_iteration
 from replay_fixture import fnv1a64
 from rosetta_rl_iteration import run_iteration
+from rosetta_rl_trainer import train
 
 MAGE = "fixed_deck_mirror_v1"
 WARRIOR = "wild_warrior_minions_v1"
@@ -289,6 +290,25 @@ def test_failed_trainer_never_publishes_candidate(native_run, failure):
         return (1.0, 1.0, 2.0)
 
     with pytest.raises(RuntimeError):
+        run_training_iteration(config, "python", trainer)
+    assert not (root / name).exists()
+    assert not (root / f"{name}.pending").exists()
+    assert_preserved(snapshot)
+
+
+def test_trainer_cannot_overwrite_initial_weights(native_run):
+    root, previous, snapshot = native_run
+    name = "in-place-training"
+    config = write_config(
+        root, name, training_steps=1, replay_episodes=previous["episodes"]
+    )
+
+    def trainer(initial, batches, candidate):
+        losses = train(load_model(initial), map(load_training_batch, batches), initial)
+        Path(candidate).write_bytes(Path(initial).read_bytes())
+        return losses
+
+    with pytest.raises(RuntimeError, match="initial"):
         run_training_iteration(config, "python", trainer)
     assert not (root / name).exists()
     assert not (root / f"{name}.pending").exists()
