@@ -142,6 +142,57 @@ def main():
             assert result.returncode > 0 and result.stderr and not result.stdout
 
         replay = manifest["episodes"]
+        # Stop at the first arena decision if the recorded costs pass validation.
+        recorded = root / "recorded.json"
+        comparison["candidate_manifest"] = recorded.name
+        comparison["max_decisions"] = 1
+        config_path.write_text(json.dumps(comparison), encoding="utf-8")
+
+        def check_interactions(
+            value,
+            limit=config["max_decisions"],
+            error=b"interactions",
+            *,
+            capacity=config["replay_capacity"],
+        ):
+            run = {
+                **manifest,
+                "config": {
+                    **manifest["config"],
+                    "max_decisions": limit,
+                    "replay_capacity": capacity,
+                },
+                "replay_size": min(count, capacity),
+                "compute": {**compute, "environment_interactions": value},
+            }
+            recorded.write_text(json.dumps(run), encoding="utf-8")
+            result = subprocess.run([cli, "compare", config_path], capture_output=True)
+            assert result.returncode > 0 and not result.stdout
+            assert error in result.stderr, result.stderr
+
+        check_interactions(count + 1)
+        archived = Path(replay[0]).rename(root / "archived.rsep")
+        try:
+            retained = counts[1]
+            # Without imports or eviction the buffer still records the exact total.
+            check_interactions(retained + 1, capacity=count + 1)
+            check_interactions(count + 1, capacity=count + 1)
+            check_interactions(
+                count, capacity=count + 1, error=b"Arena game reached maxDecisions"
+            )
+            # A full buffer sets a lower bound even if one episode is archived.
+            check_interactions(count - 1, capacity=count)
+            check_interactions(retained)
+            check_interactions(retained + config["max_decisions"] + 1)
+            # RSEP counts are uint32 even when the decision limit is SIZE_MAX.
+            max_size = 2 ** (struct.calcsize("P") * 8) - 1
+            check_interactions(retained + 2**32, max_size)
+            for valid in (retained + 1, retained + config["max_decisions"]):
+                check_interactions(valid, error=b"Arena game reached maxDecisions")
+            check_interactions(count, max_size, b"Arena game reached maxDecisions")
+        finally:
+            archived.rename(replay[0])
+
         best = manifest["candidate"]
         failed_configs = [
             config,  # Reusing an existing output directory is never a resume.

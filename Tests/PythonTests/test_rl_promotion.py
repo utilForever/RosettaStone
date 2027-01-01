@@ -14,6 +14,7 @@ if "ROSETTA_RL_CLI" not in os.environ:
 import torch
 from pyRosettaRL import (
     PolicyValueNetwork,
+    run_agent_comparison,
     run_arena_evaluation,
     run_model_promotion,
     run_training_iteration,
@@ -316,6 +317,11 @@ def test_suite_candidate_uses_only_validation_for_selection(
         run_model_promotion(path)
     assert_no_publication(root, original)
 
+    # Comparison and promotion must reject the same impossible costs.
+    comparison = write_json(
+        root / "comparison.json",
+        {"candidate_manifest": str(manifest_path), **config["arena"]},
+    )
     cost = manifest["compute"]
     for field, value in (
         ("environment_interactions", cost["environment_interactions"] + 1),
@@ -327,6 +333,8 @@ def test_suite_candidate_uses_only_validation_for_selection(
         ("elapsed_seconds", -1),
     ):
         write_json(manifest_path, {**manifest, "compute": {**cost, field: value}})
+        with pytest.raises(RuntimeError, match=field):
+            run_agent_comparison(comparison)
         with pytest.raises(RuntimeError, match=field):
             run_model_promotion(path)
         assert_no_publication(root, original)
