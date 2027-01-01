@@ -2,7 +2,10 @@
 
 #include <RosettaRL/ArenaEvaluation.hpp>
 
+#include <ATen/CPUGeneratorImpl.h>
 #include <ATen/Parallel.h>
+#include <c10/core/DefaultDtype.h>
+#include <c10/util/ScopeExit.h>
 #include <nlohmann/json.hpp>
 
 #include <Rosetta/PlayMode/Agents/Arena.hpp>
@@ -10,8 +13,12 @@
 #include <RosettaRL/ModelEvaluator.hpp>
 #include <RosettaRL/Suites.hpp>
 
+#include <algorithm>
+#include <chrono>
 #include <limits>
+#include <map>
 #include <memory>
+#include <set>
 #include <utility>
 
 namespace RosettaStone::RL
@@ -19,7 +26,11 @@ namespace RosettaStone::RL
 namespace
 {
 namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+using Evaluators =
+    std::map<std::string, std::unique_ptr<PlayMode::BatchedEvaluator>>;
 using Json = nlohmann::json;
+using Seconds = std::chrono::duration<double>;
 using namespace Utils;
 using namespace PlayMode;
 
@@ -81,6 +92,30 @@ PolicyValueNetwork LoadModel(const fs::path& weights)
     model->LoadWeights(weights);
 
     return model;
+}
+
+bool SameWeights(const PolicyValueNetwork& left,
+                 const PolicyValueNetwork& right)
+{
+    return std::ranges::equal(
+        left->parameters(), right->parameters(),
+        [](const auto& a, const auto& b) { return torch::equal(a, b); });
+}
+
+// A checksummed snapshot can still come from a previous training run.
+void CheckSeededInitialization(const PolicyValueNetwork& initial,
+                               std::uint32_t seed)
+{
+    auto generator = at::detail::getDefaultCPUGenerator();
+    const auto dtype = c10::get_default_dtype();
+    const auto restore =
+        c10::make_scope_exit([&] { c10::set_default_dtype(dtype); });
+
+    generator.set_current_seed(seed);
+
+    c10::set_default_dtype(caffe2::TypeMeta::Make<float>());
+    TORCH_CHECK(SameWeights(initial, PolicyValueNetwork{}),
+                "Stored initial weights disagree with training_seed");
 }
 
 std::unique_ptr<BatchedEvaluator> LoadEvaluator(const Json& weights)
@@ -160,6 +195,123 @@ Json GameResults(const ArenaResult& result)
 
     return report;
 }
+
+Json TrainingCost(const Json& manifest,
+                  std::optional<std::uint64_t> interactions)
+{
+    if (manifest.contains("compute"))
+    {
+        return manifest.at("compute");
+    }
+
+    // Older v2 runs can recover sample counts but have no wall clock data.
+    TORCH_CHECK(interactions, "Missing generated episodes and compute");
+    return { { "training_samples", CheckTrainingBudget(manifest.at("config")) },
+             { "environment_interactions", *interactions },
+             { "elapsed_seconds", nullptr },
+             { "training_seconds", nullptr } };
+}
+
+Json LoadAgents(Json& config, const fs::path& base, Evaluators& evaluators)
+{
+    Json agents = { { "uniform_policy_v1", { { "weights", nullptr } } } };
+
+    evaluators["uniform_policy_v1"] = std::make_unique<UniformEvaluator>();
+    std::set<fs::path> weights;
+    PolicyValueNetwork startingModel{ nullptr };
+
+    const auto add = [&](const std::string& name, Json& file) {
+        const auto path = ReadPath(file, base);
+
+        file = PathText(path);
+
+        const auto manifest = ReadJson(path, "candidate manifest");
+        const auto root = path.parent_path();
+        const auto interactions = CheckCandidateManifest(manifest, root);
+        CheckSelectionSuite(manifest, config);
+
+        const auto& training = manifest.at("config");
+        const auto candidate = ReadPath(manifest.at("candidate"), root);
+        const auto output = ReadPath(training.at("output_dir"), root);
+        TORCH_CHECK(candidate == output / "candidate.pt" &&
+                        weights.insert(candidate).second,
+                    "Inconsistent or duplicate candidate path");
+
+        agents[name] = { { "weights", PathText(candidate) },
+                         { "manifest", file },
+                         { "trainer", manifest.at("trainer") },
+                         { "config", training },
+                         { "compute", TrainingCost(manifest, interactions) } };
+
+        CheckWeightChecksum(manifest, "candidate", candidate);
+
+        auto model = LoadModel(candidate);
+
+        evaluators[name] = std::make_unique<ModelEvaluator>(model);
+
+        if (agents.contains("initialized"))
+        {
+            return;
+        }
+
+        // best_model can be replaced after training. Check the snapshot.
+        if (startingModel)
+        {
+            TORCH_CHECK(SameWeights(startingModel, model),
+                        "Previous checkpoint does not match starting weights");
+        }
+
+        const auto initial = ReadPath(manifest.at("initial_model"), root);
+        TORCH_CHECK(initial == output / "initial.pt",
+                    "Inconsistent initial model path");
+        CheckWeightChecksum(manifest, "initial_model", initial);
+
+        startingModel = LoadModel(initial);
+
+        if (training.at("best_model").is_null())
+        {
+            CheckSeededInitialization(
+                startingModel,
+                training.at("training_seed").get<std::uint32_t>());
+
+            agents["initialized"] = { { "weights", PathText(initial) },
+                                      { "manifest", file },
+                                      { "training_seed",
+                                        training.at("training_seed") } };
+            evaluators["initialized"] =
+                std::make_unique<ModelEvaluator>(startingModel);
+        }
+    };
+
+    add("trained", config["candidate_manifest"]);
+
+    auto& previous = config["previous_manifests"];
+    TORCH_CHECK(previous.is_array(), "previous_manifests must be an array");
+
+    for (std::size_t i = 0; i < previous.size(); ++i)
+    {
+        add("previous_" + std::to_string(i + 1), previous[i]);
+    }
+
+    TORCH_CHECK(agents.contains("initialized"),
+                "Include a manifest with a seeded initialization in "
+                "previous_manifests when comparing a resumed candidate");
+
+    return agents;
+}
+
+Json AgentCost(const ArenaAgentStats& stats, std::size_t simulations)
+{
+    return { { "mode", simulations ? "mcts" : "greedy_policy" },
+             { "simulations_per_decision", simulations },
+             { "decisions", stats.decisions },
+             { "simulations", simulations * stats.decisions },
+             { "decision_seconds", stats.decisionSeconds },
+             { "mean_decision_ms",
+               stats.decisions
+                   ? Json(1000.0 * stats.decisionSeconds / stats.decisions)
+                   : Json(nullptr) } };
+}
 }  // namespace
 
 std::string RunArenaEvaluation(const std::filesystem::path& configPath)
@@ -192,6 +344,75 @@ std::string RunArenaEvaluation(const std::filesystem::path& configPath)
     auto report = ArenaReport(arena, config, 2);
     report.update(GameResults(RunArena(arena, *candidate, *incumbent)));
 
+    return report.dump(2) + "\n";
+}
+
+std::string RunAgentComparison(const std::filesystem::path& configPath)
+{
+    const auto started = Clock::now();
+    auto config = ReadArenaConfig(configPath, "comparison");
+    auto arena = MakeArena(config);
+
+    // Model construction consumes CPU randomness before loading the weights.
+    auto generator = at::detail::getDefaultCPUGenerator();
+    const auto state = generator.get_state();
+    const auto threads = at::get_num_threads();
+    const auto restore = c10::make_scope_exit([&] {
+        generator.set_state(state);
+        at::set_num_threads(threads);
+    });
+
+    at::set_num_threads(1);
+
+    Evaluators evaluators;
+    const auto agents =
+        LoadAgents(config, fs::absolute(configPath).parent_path(), evaluators);
+
+    auto report = ArenaReport(arena, config, 1);
+    report["agents"] = agents;
+
+    const auto compare = [&](std::string_view effect,
+                             const std::string& candidate,
+                             const std::string& incumbent) {
+        arena.incumbentPolicyOnly = effect == "search";
+
+        const auto start = Clock::now();
+        const auto result = RunArena(arena, *evaluators.at(candidate),
+                                     *evaluators.at(incumbent));
+        const Seconds elapsed = Clock::now() - start;
+        const auto budget = arena.searchLimits.maxSimulations;
+
+        auto row = GameResults(result);
+        row["effect"] = effect;
+        row["candidate"] = candidate;
+        row["incumbent"] = incumbent;
+        row["compute"] = {
+            { "elapsed_seconds", elapsed.count() },
+            { "environment_interactions",
+              result.candidate.decisions + result.incumbent.decisions },
+            { "candidate", AgentCost(result.candidate, budget) },
+            { "incumbent", AgentCost(result.incumbent,
+                                     arena.incumbentPolicyOnly ? 0 : budget) }
+        };
+
+        report["comparisons"].push_back(std::move(row));
+    };
+
+    compare("initialization", "initialized", "uniform_policy_v1");
+    compare("search", "initialized", "initialized");
+    compare("search", "trained", "trained");
+    compare("learning", "trained", "initialized");
+    compare("baseline", "trained", "uniform_policy_v1");
+
+    for (std::size_t i = 0; i < config["previous_manifests"].size(); ++i)
+    {
+        const auto previous = "previous_" + std::to_string(i + 1);
+
+        compare("checkpoint", "trained", previous);
+        compare("baseline", previous, "uniform_policy_v1");
+    }
+
+    report["elapsed_seconds"] = Seconds(Clock::now() - started).count();
     return report.dump(2) + "\n";
 }
 }  // namespace RosettaStone::RL

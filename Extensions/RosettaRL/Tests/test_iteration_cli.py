@@ -96,8 +96,51 @@ def main():
         for path in map(Path, manifest["batches"]):
             assert struct.unpack_from("<4sII", path.read_bytes()) == (b"RSBT", 1, 4)
 
-        # Every failure must preserve the published replay and current best.
         original = {path: path.read_bytes() for path in artifacts + [manifest_path]}
+        # Older v2 checkpoints can recover interaction counts from their episodes.
+        legacy = root / "legacy.json"
+        legacy.write_text(
+            json.dumps(
+                {
+                    k: v
+                    for k, v in manifest.items()
+                    if k not in ("compute", "weight_checksums")
+                }
+            ),
+            encoding="utf-8",
+        )
+        comparison = {
+            "candidate_manifest": legacy.name,
+            "seeds": [{"game_seed": 1083, "search_seed": 44}],
+            "simulations": 2,
+            "max_depth": 1,
+        }
+        config_path.write_text(json.dumps(comparison), encoding="utf-8")
+        report = json.loads(subprocess.check_output([cli, "compare", config_path]))
+        assert len(report["comparisons"]) == 5
+        assert report["agents"]["trained"]["compute"] == {
+            **compute,
+            "elapsed_seconds": None,
+            "training_seconds": None,
+        }
+        assert all(path.read_bytes() == data for path, data in original.items())
+
+        # A legacy manifest can still verify the cold start from its seed.
+        initial = Path(manifest["initial_model"])
+        initial.write_bytes(original[Path(manifest["candidate"])])
+        result = subprocess.run([cli, "compare", config_path], capture_output=True)
+        assert result.returncode > 0 and not result.stdout
+        assert b"initial weights" in result.stderr
+        initial.write_bytes(original[initial])
+
+        # Every failure must preserve the published replay and current best.
+        for change in ({"max_decisions": 1}, {"candidate_manifest": "missing.json"}):
+            config_path.write_text(
+                json.dumps({**comparison, **change}), encoding="utf-8"
+            )
+            result = subprocess.run([cli, "compare", config_path], capture_output=True)
+            assert result.returncode > 0 and result.stderr and not result.stdout
+
         replay = manifest["episodes"]
         best = manifest["candidate"]
         failed_configs = [
