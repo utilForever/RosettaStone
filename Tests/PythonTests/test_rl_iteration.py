@@ -6,7 +6,6 @@ import os
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -19,6 +18,8 @@ from pyRosetta import supported_deck_manifest
 from pyRosettaRL import PolicyValueNetwork, load_training_batch, run_training_iteration
 from replay_fixture import fnv1a64
 from rosetta_rl_iteration import run_iteration
+from rosetta_rl_trainer import train
+from torch_fixture import unchanged_torch_state
 
 MAGE = "fixed_deck_mirror_v1"
 WARRIOR = "wild_warrior_minions_v1"
@@ -253,6 +254,10 @@ def test_iteration_retains_ordered_replay_input(native_run):
         for path in manifest["episodes"]
     ]
     assert manifest["replay_size"] == sum(counts)
+    compute = manifest["compute"]
+    assert compute["environment_interactions"] == counts[-1]
+    assert compute["training_samples"] == 8
+    assert 0 < compute["training_seconds"] <= compute["elapsed_seconds"] < math.inf
     assert manifest["config"]["best_model"] == previous["candidate"]
     assert all(
         parameter.dtype == torch.float32
@@ -291,6 +296,25 @@ def test_failed_trainer_never_publishes_candidate(native_run, failure):
     assert_preserved(snapshot)
 
 
+def test_trainer_cannot_overwrite_initial_weights(native_run):
+    root, previous, snapshot = native_run
+    name = "in-place-training"
+    config = write_config(
+        root, name, training_steps=1, replay_episodes=previous["episodes"]
+    )
+
+    def trainer(initial, batches, candidate):
+        losses = train(load_model(initial), map(load_training_batch, batches), initial)
+        Path(candidate).write_bytes(Path(initial).read_bytes())
+        return losses
+
+    with pytest.raises(RuntimeError, match="initial"):
+        run_training_iteration(config, "python", trainer)
+    assert not (root / name).exists()
+    assert not (root / f"{name}.pending").exists()
+    assert_preserved(snapshot)
+
+
 @pytest.mark.parametrize(
     "losses", [None, (1.0, float("nan"), 2.0), (1.0, 1.0, float("inf"))]
 )
@@ -309,26 +333,6 @@ def test_invalid_trainer_losses_never_publish_candidate(native_run, tmp_path, lo
     assert not (tmp_path / "invalid-losses").exists()
     assert not (tmp_path / "invalid-losses.pending").exists()
     assert_preserved(snapshot)
-
-
-@contextmanager
-def unchanged_torch_state():
-    original_threads = torch.get_num_threads()
-    original_rng = torch.get_rng_state()
-    original_dtype = torch.get_default_dtype()
-    try:
-        torch.set_num_threads(2)
-        torch.default_generator.manual_seed(1337)
-        torch.set_default_dtype(torch.float64)
-        rng = torch.get_rng_state()
-        yield
-        assert torch.get_num_threads() == 2
-        assert torch.equal(torch.get_rng_state(), rng)
-        assert torch.get_default_dtype() == torch.float64
-    finally:
-        torch.set_num_threads(original_threads)
-        torch.set_rng_state(original_rng)
-        torch.set_default_dtype(original_dtype)
 
 
 def assert_invalid_replay_rejected(root, previous, data):

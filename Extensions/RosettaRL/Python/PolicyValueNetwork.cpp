@@ -104,6 +104,9 @@ PYBIND11_MODULE(pyRosettaRL, module)
     module.def("run_arena_evaluation", &RunArenaEvaluation,
                py::arg("config_path"));
 
+    module.def("run_agent_comparison", &RunAgentComparison,
+               py::arg("config_path"));
+
     module.def("run_model_promotion", &RunModelPromotion,
                py::arg("config_path"));
 }

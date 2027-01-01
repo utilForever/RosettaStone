@@ -14,6 +14,7 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 
 namespace RosettaStone::RL::Utils
 {
@@ -48,19 +49,57 @@ fs::path ReadPath(const Json& value, const fs::path& base)
     return path;
 }
 
-Json AppendReplayEpisode(PlayMode::SelfPlayReplay& replay, const fs::path& path)
+namespace
+{
+std::string ReadBytes(const fs::path& path)
 {
     TORCH_CHECK(fs::is_regular_file(path),
-                "Expected a replay file: ", PathText(path));
+                "Expected an artifact file: ", PathText(path));
 
     std::ifstream input(path, std::ios::binary);
-    TORCH_CHECK(input.is_open(),
-                "Cannot open replay episode: ", PathText(path));
+    TORCH_CHECK(input.is_open(), "Cannot open artifact: ", PathText(path));
 
-    const std::string bytes(std::istreambuf_iterator<char>(input), {});
-    TORCH_CHECK(!input.bad(), "Cannot read replay episode: ", PathText(path));
+    std::string bytes(std::istreambuf_iterator<char>(input), {});
+    TORCH_CHECK(!input.bad(), "Cannot read artifact: ", PathText(path));
 
-    return replay.AppendEpisode(bytes).ToJson();
+    return bytes;
+}
+}  // namespace
+
+Json AppendReplayEpisode(PlayMode::SelfPlayReplay& replay, const fs::path& path)
+{
+    return replay.AppendEpisode(ReadBytes(path)).ToJson();
+}
+
+std::uint64_t WeightChecksum(const fs::path& path)
+{
+    return Fnv1a64(ReadBytes(path));
+}
+
+void CheckWeightChecksum(const Json& manifest, const char* key,
+                         const fs::path& path)
+{
+    if (!manifest.contains("weight_checksums"))
+    {
+        return;
+    }
+
+    const auto& sums = manifest.at("weight_checksums");
+    TORCH_CHECK(sums.contains(key) && sums.at(key).is_number_unsigned() &&
+                    sums.at(key).get<std::uint64_t>() == WeightChecksum(path),
+                "Invalid ", key, " weight checksum: ", PathText(path));
+}
+
+std::uint64_t CheckTrainingBudget(const Json& config)
+{
+    constexpr auto maxSize = std::numeric_limits<std::size_t>::max();
+    Integer(config, "simulations", 2, maxSize);
+    Integer(config, "max_depth", 1, maxSize);
+    Real(config, "exploration", 0.0, std::numeric_limits<double>::max());
+
+    constexpr auto maxCount = std::numeric_limits<std::uint32_t>::max();
+    return Integer(config, "training_steps", 1, maxCount) *
+           Integer(config, "batch_size", 1, maxCount);
 }
 
 std::uint64_t EpisodeProvenanceChecksum(const Json& manifest)

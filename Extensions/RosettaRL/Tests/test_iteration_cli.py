@@ -19,7 +19,7 @@ def main():
         config = {
             "output_dir": "first",
             "episodes": 2,
-            "replay_capacity": 64,
+            "replay_capacity": 16,
             "batch_size": 4,
             "training_steps": 2,
             "simulations": 2,
@@ -74,7 +74,7 @@ def main():
         artifacts += [Path(path) for path in manifest["episodes"] + manifest["batches"]]
         assert all(path.is_file() for path in artifacts)
         assert not (root / "first.pending").exists()
-        count = 0
+        counts = []
         for path, provenance, seed in zip(
             manifest["episodes"],
             manifest["episode_provenance"],
@@ -86,14 +86,113 @@ def main():
             assert (magic, version) == (b"RSEP", 3) and rows > 0
             assert json.loads(data[12 + rows * 26022 : -8]) == provenance
             assert all(provenance[key] == value for key, value in seed.items())
-            count += rows
-        assert manifest["replay_size"] == min(count, config["replay_capacity"])
+            counts.append(rows)
+        count = sum(counts)
+        assert manifest["replay_size"] == config["replay_capacity"] < count
+        compute = manifest["compute"]
+        assert compute["environment_interactions"] == count
+        assert compute["training_samples"] == 8
+        assert 0 < compute["training_seconds"] <= compute["elapsed_seconds"] < math.inf
         for path in map(Path, manifest["batches"]):
             assert struct.unpack_from("<4sII", path.read_bytes()) == (b"RSBT", 1, 4)
 
-        # Every failure must preserve the published replay and current best.
         original = {path: path.read_bytes() for path in artifacts + [manifest_path]}
+        # Older v2 checkpoints can recover interaction counts from their episodes.
+        legacy = root / "legacy.json"
+        legacy.write_text(
+            json.dumps(
+                {
+                    k: v
+                    for k, v in manifest.items()
+                    if k not in ("compute", "weight_checksums")
+                }
+            ),
+            encoding="utf-8",
+        )
+        comparison = {
+            "candidate_manifest": legacy.name,
+            "seeds": [{"game_seed": 1083, "search_seed": 44}],
+            "simulations": 2,
+            "max_depth": 1,
+        }
+        config_path.write_text(json.dumps(comparison), encoding="utf-8")
+        report = json.loads(subprocess.check_output([cli, "compare", config_path]))
+        assert len(report["comparisons"]) == 5
+        assert report["agents"]["trained"]["compute"] == {
+            **compute,
+            "elapsed_seconds": None,
+            "training_seconds": None,
+        }
+        assert all(path.read_bytes() == data for path, data in original.items())
+
+        # A legacy manifest can still verify the cold start from its seed.
+        initial = Path(manifest["initial_model"])
+        initial.write_bytes(original[Path(manifest["candidate"])])
+        result = subprocess.run([cli, "compare", config_path], capture_output=True)
+        assert result.returncode > 0 and not result.stdout
+        assert b"initial weights" in result.stderr
+        initial.write_bytes(original[initial])
+
+        # Every failure must preserve the published replay and current best.
+        for change in ({"max_decisions": 1}, {"candidate_manifest": "missing.json"}):
+            config_path.write_text(
+                json.dumps({**comparison, **change}), encoding="utf-8"
+            )
+            result = subprocess.run([cli, "compare", config_path], capture_output=True)
+            assert result.returncode > 0 and result.stderr and not result.stdout
+
         replay = manifest["episodes"]
+        # Stop at the first arena decision if the recorded costs pass validation.
+        recorded = root / "recorded.json"
+        comparison["candidate_manifest"] = recorded.name
+        comparison["max_decisions"] = 1
+        config_path.write_text(json.dumps(comparison), encoding="utf-8")
+
+        def check_interactions(
+            value,
+            limit=config["max_decisions"],
+            error=b"interactions",
+            *,
+            capacity=config["replay_capacity"],
+        ):
+            run = {
+                **manifest,
+                "config": {
+                    **manifest["config"],
+                    "max_decisions": limit,
+                    "replay_capacity": capacity,
+                },
+                "replay_size": min(count, capacity),
+                "compute": {**compute, "environment_interactions": value},
+            }
+            recorded.write_text(json.dumps(run), encoding="utf-8")
+            result = subprocess.run([cli, "compare", config_path], capture_output=True)
+            assert result.returncode > 0 and not result.stdout
+            assert error in result.stderr, result.stderr
+
+        check_interactions(count + 1)
+        archived = Path(replay[0]).rename(root / "archived.rsep")
+        try:
+            retained = counts[1]
+            # Without imports or eviction the buffer still records the exact total.
+            check_interactions(retained + 1, capacity=count + 1)
+            check_interactions(count + 1, capacity=count + 1)
+            check_interactions(
+                count, capacity=count + 1, error=b"Arena game reached maxDecisions"
+            )
+            # A full buffer sets a lower bound even if one episode is archived.
+            check_interactions(count - 1, capacity=count)
+            check_interactions(retained)
+            check_interactions(retained + config["max_decisions"] + 1)
+            # RSEP counts are uint32 even when the decision limit is SIZE_MAX.
+            max_size = 2 ** (struct.calcsize("P") * 8) - 1
+            check_interactions(retained + 2**32, max_size)
+            for valid in (retained + 1, retained + config["max_decisions"]):
+                check_interactions(valid, error=b"Arena game reached maxDecisions")
+            check_interactions(count, max_size, b"Arena game reached maxDecisions")
+        finally:
+            archived.rename(replay[0])
+
         best = manifest["candidate"]
         failed_configs = [
             config,  # Reusing an existing output directory is never a resume.

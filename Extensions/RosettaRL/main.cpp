@@ -37,6 +37,12 @@ int main(int argc, char** argv)
                 return EXIT_SUCCESS;
             }
 
+            if (argc == 3 && std::filesystem::path(argv[1]) == "compare")
+            {
+                std::cout << RunAgentComparison(argv[2]);
+                return EXIT_SUCCESS;
+            }
+
             if (argc == 3 && std::filesystem::path(argv[1]) == "iterate")
             {
                 std::cout << Utils::PathText(
@@ -49,6 +55,7 @@ int main(int argc, char** argv)
                         "Usage: RosettaRL train WEIGHTS BATCH [BATCH ...]\n"
                         "       RosettaRL iterate CONFIG.json\n"
                         "       RosettaRL arena CONFIG.json\n"
+                        "       RosettaRL compare CONFIG.json\n"
                         "       RosettaRL promote CONFIG.json");
 
             std::filesystem::path weights(argv[2]);

@@ -23,7 +23,7 @@ using IterationTrainer =
 //! .pending sibling must be absent. Failure removes this run's staging files;
 //! existing replay episodes and the current best model are never modified.
 //! Use "cpp" without a callback or "python" with a trainer callback. The
-//! callback must train from initialWeights, write the shared weight format,
+//! callback must train from read-only initialWeights, write the candidate,
 //! and return the final batch's pre-update policy, value and total losses.
 //! Returns the published manifest path. Does not evaluate or promote candidates.
 std::filesystem::path RunTrainingIteration(

@@ -77,7 +77,7 @@ struct SelfPlayEpisodeConfig
     PUCTSearchLimits searchLimits{ 32, 8 };
     double exploration = 1.0;
     std::size_t maxDecisions = 512;
-    //! Evaluation disables root noise and always uses GetRootAction.
+    //! Evaluation disables root noise and action sampling.
     bool evaluation = false;
     RootNoiseConfig rootNoise;
     //! Use this temperature for game turns 1..temperatureTurns, then zero.
@@ -88,6 +88,10 @@ struct SelfPlayEpisodeConfig
     std::optional<MatchupSampling> matchupSampling;
     std::uint32_t matchupIndex = 0;
     std::string trainingSuite;
+    //! Evaluation only. The selected seat plays its highest legal prior
+    //! without search and records a one-hot target for that decision.
+    //! INVALID keeps search enabled for both seats.
+    PlayerType policyOnlySeat = PlayerType::INVALID;
 
     EpisodeProvenance ResolveProvenance() const;
 };
@@ -98,6 +102,8 @@ struct SelfPlayDecision
     PlayerType player;
     std::size_t actionIndex;
     SelfPlaySample sample;
+    //! Evaluation latency from observing the state through action selection.
+    double latencySeconds = 0.0;
 };
 
 struct SelfPlayEpisodeResult

@@ -117,6 +117,7 @@ void ApplySuite(Json& config, std::string_view kind)
     const auto& id = config.at("suite");
     TORCH_CHECK(
         (kind == "iteration" && id == "training_v1") ||
+            (kind == "comparison" && id == "validation_v1") ||
             (kind == "arena" && (id == "validation_v1" || id == "final_v1")),
         "Invalid suite for ", kind, ": ", id.dump());
 

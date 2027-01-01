@@ -51,7 +51,8 @@ void CheckOutputAliases(fs::path path, const fs::path& lock)
     }
 }
 
-void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
+std::optional<std::uint64_t> CheckEpisodeProvenance(const Json& manifest,
+                                                    const fs::path& base)
 {
     auto config = manifest.at("config");
     const auto& episodes = manifest.at("episodes");
@@ -84,7 +85,24 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
 
     const auto check =
         config.contains("suite") ? CheckTrainingEpisode : nullptr;
-    PlayMode::SelfPlayReplay verifier(1, check);
+    // RSEP stores a uint32 row count, even with a larger decision limit.
+    constexpr auto maxRows = std::numeric_limits<std::uint32_t>::max();
+    constexpr auto maxSize = std::numeric_limits<std::size_t>::max();
+    const bool hasCompute = manifest.contains("compute");
+    const auto limit =
+        hasCompute ? std::min<std::uint64_t>(
+                         maxRows, Integer(config, "max_decisions", 1, maxSize))
+                   : maxRows;
+    const auto capacity =
+        hasCompute ? Integer(config, "replay_capacity", 1, maxSize) : 1;
+    const auto retained = [capacity](std::uint64_t size, std::uint64_t rows) {
+        return size + std::min(capacity - size, rows);
+    };
+
+    std::uint64_t minImported = 0;
+    std::uint64_t maxImported = 0;
+    std::uint64_t verified = 0;
+    std::uint64_t missing = 0;
 
     for (std::size_t i = 0; i < episodes.size(); ++i)
     {
@@ -104,10 +122,24 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
 
         if (Exists(path))
         {
+            PlayMode::SelfPlayReplay verifier(
+                i < replay.size() ? capacity : maxRows, check);
             TORCH_CHECK(
                 AppendReplayEpisode(verifier, path).dump() ==
                     provenance[i].dump(),
                 "Inconsistent replay episode provenance: ", PathText(path));
+
+            if (i < replay.size())
+            {
+                minImported = retained(minImported, verifier.GetSize());
+                maxImported = retained(maxImported, verifier.GetSize());
+            }
+            else
+            {
+                TORCH_CHECK(verifier.GetSize() <= limit,
+                            "Episode interactions exceed max_decisions");
+                verified += verifier.GetSize();
+            }
         }
         else if (i < replay.size())
         {
@@ -121,6 +153,13 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
             {
                 check(record);
             }
+
+            minImported = retained(minImported, 1);
+            maxImported = retained(maxImported, maxRows);
+        }
+        else
+        {
+            ++missing;
         }
     }
 
@@ -147,9 +186,25 @@ void CheckEpisodeProvenance(const Json& manifest, const fs::path& base)
                             episode.ResolveProvenance().ToJson().dump(),
                     "Incompatible episode provenance or seeds");
     }
-}
 
-Json CheckManifest(const Json& manifest, const fs::path& base)
+    if (hasCompute)
+    {
+        const auto interactions =
+            Integer(manifest.at("compute"), "environment_interactions",
+                    verified + missing, verified + missing * limit);
+        // Imports occupy replay slots but do not count as new interactions.
+        const auto size = Integer(manifest, "replay_size", 1, capacity);
+        TORCH_CHECK(size >= retained(minImported, interactions) &&
+                        size <= retained(maxImported, interactions),
+                    "Inconsistent environment_interactions and replay_size");
+    }
+
+    return missing ? std::nullopt : std::optional{ verified };
+}
+}  // namespace
+
+std::optional<std::uint64_t> Utils::CheckCandidateManifest(const Json& manifest,
+                                                           const fs::path& base)
 {
     const auto versions = SchemaVersions(manifest.contains("suite_manifest"));
     TORCH_CHECK(manifest.at("format_version").is_number_integer() &&
@@ -176,11 +231,22 @@ Json CheckManifest(const Json& manifest, const fs::path& base)
     const auto& config = manifest.at("config");
     TORCH_CHECK(config.is_object(), "Missing training configuration");
 
-    CheckEpisodeProvenance(manifest, base);
+    const auto interactions = CheckEpisodeProvenance(manifest, base);
+
+    if (manifest.contains("compute"))
+    {
+        const auto& cost = manifest.at("compute");
+        const auto samples = CheckTrainingBudget(config);
+        Integer(cost, "training_samples", samples, samples);
+
+        const auto elapsed = Real(cost, "elapsed_seconds", 0.0,
+                                  std::numeric_limits<double>::max());
+        Real(cost, "training_seconds", 0.0, elapsed);
+    }
 
     for (const char* key : { "replay_seed", "training_seed" })
     {
-        Integer(config, key, 0, std::numeric_limits<std::uint64_t>::max());
+        Integer(config, key, 0, std::numeric_limits<std::uint32_t>::max());
     }
 
     const auto& losses = manifest.at("losses");
@@ -195,9 +261,11 @@ Json CheckManifest(const Json& manifest, const fs::path& base)
         Real(losses, key, -maxReal, maxReal);
     }
 
-    return versions;
+    return interactions;
 }
 
+namespace
+{
 struct PromotionLock
 {
     fs::path path;
@@ -231,8 +299,10 @@ std::string RunModelPromotion(const std::filesystem::path& configPath)
 
     const auto base = fs::absolute(configPath).parent_path();
     const auto manifestPath = ReadPath(config.at("candidate_manifest"), base);
+
     const auto manifest = ReadJson(manifestPath, "candidate manifest");
-    const auto versions = CheckManifest(manifest, manifestPath.parent_path());
+    CheckCandidateManifest(manifest, manifestPath.parent_path());
+
     const auto candidate =
         ReadPath(manifest.at("candidate"), manifestPath.parent_path());
     const auto best = ReadPath(config.at("best_model"), base);
@@ -283,6 +353,7 @@ std::string RunModelPromotion(const std::filesystem::path& configPath)
     try
     {
         fs::copy_file(candidate, staging / "candidate.pt");
+        CheckWeightChecksum(manifest, "candidate", staging / "candidate.pt");
 
         const bool hasIncumbent = Exists(best);
 
@@ -321,7 +392,7 @@ std::string RunModelPromotion(const std::filesystem::path& configPath)
                                      : "uniform_policy_v1" },
                 { "source",
                   hasIncumbent ? Json(PathText(best)) : Json(nullptr) } } },
-            { "schema_versions", versions },
+            { "schema_versions", manifest.at("schema_versions") },
             { "training", manifest },
             { "runtime",
               { { "torch_version", TORCH_VERSION },

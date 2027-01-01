@@ -134,6 +134,7 @@ class RecordingEvaluator final : public BatchedEvaluator
     std::vector<Observation> observations;
     std::size_t preferredAction = PolicySchema::END_TURN;
     float endTurnWeight = 0.0f;
+    std::map<std::size_t, float> extraPriors;
 
  private:
     std::vector<EvaluationResult> EvaluateBatch(
@@ -152,6 +153,12 @@ class RecordingEvaluator final : public BatchedEvaluator
                               ? preferredAction
                               : PolicySchema::END_TURN] = 1.0f;
             result.priors[PolicySchema::END_TURN] += endTurnWeight;
+
+            for (const auto& [index, weight] : extraPriors)
+            {
+                result.priors[index] = weight;
+            }
+
             results.push_back(std::move(result));
         }
 
@@ -820,6 +827,68 @@ TEST_CASE("[SelfPlayEpisode] - TemperatureChangesAfterTheConfiguredTurn")
     }
 
     CHECK(coveredBoundary);
+}
+
+TEST_CASE("[SelfPlayEpisode] - GreedyPolicySelectsHighestLegalPrior")
+{
+    for (const auto starter : { PlayerType::PLAYER1, PlayerType::PLAYER2 })
+    {
+        SelfPlayEpisodeConfig config;
+        config.startPlayer = starter;
+        config.policyOnlySeat = starter;
+        config.evaluation = true;
+        config.maxDecisions = 1;
+
+        // Find two legal plays without relying on a library's shuffle order.
+        const auto gameConfig = config.matchup.MakeGameConfig(starter);
+        std::vector<std::size_t> plays;
+
+        for (; config.gameSeed < 128; ++config.gameSeed)
+        {
+            ReplayGame game(gameConfig, config.gameSeed);
+            const PolicyActions policy(game.GetGame());
+
+            plays.clear();
+
+            for (auto i = PolicySchema::PLAY_CARD; i < PolicySchema::ATTACK;
+                 ++i)
+            {
+                if (policy.GetLegalMask()[i])
+                {
+                    plays.push_back(i);
+                }
+            }
+
+            if (plays.size() >= 2)
+            {
+                break;
+            }
+        }
+
+        REQUIRE_LT(config.gameSeed, 128);
+
+        for (const bool tie : { false, true })
+        {
+            RecordingEvaluator evaluator;
+            evaluator.extraPriors = { { plays[0], tie ? 2.0f : 1.0f },
+                                      { plays[1], 2.0f },
+                                      { PolicySchema::ATTACK, 3.0f } };
+
+            const auto episode = RunSelfPlayEpisode(config, evaluator);
+            REQUIRE_EQ(episode.decisions.size(), 1);
+
+            const auto& decision = episode.decisions.front();
+            CHECK_EQ(decision.player, starter);
+            CHECK_FALSE(decision.sample.legalMask[PolicySchema::ATTACK]);
+
+            const auto expected = tie ? plays[0] : plays[1];
+            CHECK_EQ(decision.actionIndex, expected);
+
+            VisitPolicy target{};
+            target[expected] = 1.0f;
+            CHECK(decision.sample.policyTarget == target);
+        }
+    }
 }
 
 TEST_CASE("[SelfPlayEpisode] - EvaluationIgnoresExplorationControls")

@@ -14,6 +14,7 @@ if "ROSETTA_RL_CLI" not in os.environ:
 import torch
 from pyRosettaRL import (
     PolicyValueNetwork,
+    run_agent_comparison,
     run_arena_evaluation,
     run_model_promotion,
     run_training_iteration,
@@ -309,6 +310,35 @@ def test_suite_candidate_uses_only_validation_for_selection(
     config["arena"] = {"suite": "validation_v1"}
     write_json(path, config)
 
+    checksums = manifest["weight_checksums"]
+    changed = {**checksums, "candidate": checksums["candidate"] + 1}
+    write_json(manifest_path, {**manifest, "weight_checksums": changed})
+    with pytest.raises(RuntimeError, match="candidate weight checksum"):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
+
+    # Comparison and promotion must reject the same impossible costs.
+    comparison = write_json(
+        root / "comparison.json",
+        {"candidate_manifest": str(manifest_path), **config["arena"]},
+    )
+    cost = manifest["compute"]
+    for field, value in (
+        ("environment_interactions", cost["environment_interactions"] + 1),
+        ("training_samples", cost["training_samples"] - 1),
+        ("training_samples", cost["training_samples"] + 1),
+        ("training_samples", float(cost["training_samples"])),
+        ("training_seconds", cost["elapsed_seconds"] + 1),
+        ("training_seconds", -1),
+        ("elapsed_seconds", -1),
+    ):
+        write_json(manifest_path, {**manifest, "compute": {**cost, field: value}})
+        with pytest.raises(RuntimeError, match=field):
+            run_agent_comparison(comparison)
+        with pytest.raises(RuntimeError, match=field):
+            run_model_promotion(path)
+        assert_no_publication(root, original)
+
     # Keep the archive checksum valid so only the suite check can reject it.
     validation_seed = suites["validation_v1"]["settings"]["seeds"][0]
     for record in (legacy_game, {**imported, **validation_seed}):
@@ -423,6 +453,12 @@ def test_promotes_manifest_produced_by_native_iteration(promotion):
     config["candidate_manifest"] = str(manifest_path)
     config["arena"]["matchup_sampling"] = manifest["config"]["matchup_sampling"]
     write_json(path, config)
+
+    # A valid import with one more row changes the unfilled replay buffer.
+    replay.write_bytes(episode(1, 2, provenance=imported))
+    with pytest.raises(RuntimeError, match="replay_size"):
+        run_model_promotion(path)
+    assert_no_publication(root, original)
 
     # Even a matching manifest checksum cannot excuse a replaced replay file.
     replay.write_bytes(episode(1, provenance={**imported, "game_seed": 78}))
