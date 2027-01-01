@@ -253,6 +253,10 @@ def test_iteration_retains_ordered_replay_input(native_run):
         for path in manifest["episodes"]
     ]
     assert manifest["replay_size"] == sum(counts)
+    compute = manifest["compute"]
+    assert compute["environment_interactions"] == counts[-1]
+    assert compute["training_samples"] == 8
+    assert 0 < compute["training_seconds"] <= compute["elapsed_seconds"] < math.inf
     assert manifest["config"]["best_model"] == previous["candidate"]
     assert all(
         parameter.dtype == torch.float32

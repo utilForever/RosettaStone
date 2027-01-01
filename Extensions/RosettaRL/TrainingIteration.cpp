@@ -12,6 +12,7 @@
 #include <RosettaRL/Suites.hpp>
 #include <RosettaRL/TrainingIteration.hpp>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
@@ -163,6 +164,11 @@ std::filesystem::path RunTrainingIteration(
     const std::filesystem::path& configPath, std::string_view trainerName,
     const IterationTrainer& trainer)
 {
+    using Clock = std::chrono::steady_clock;
+    using Seconds = std::chrono::duration<double>;
+
+    const auto started = Clock::now();
+
     TORCH_CHECK((trainerName == "cpp" && !trainer) ||
                     (trainerName == "python" && trainer),
                 "Use cpp without a callback or python with a trainer callback");
@@ -247,6 +253,7 @@ std::filesystem::path RunTrainingIteration(
             config["temperature_turns"].get<std::size_t>();
 
         const auto episodeCount = config["episodes"].get<std::uint32_t>();
+        std::uint64_t interactions = 0;
 
         for (std::uint32_t i = 0; i < episodeCount; ++i)
         {
@@ -258,6 +265,8 @@ std::filesystem::path RunTrainingIteration(
 
             const auto episode = RunSelfPlayEpisode(episodeConfig, evaluator);
             TORCH_CHECK(!episode.truncated, "Self-play episode was truncated");
+
+            interactions += episode.decisions.size();
 
             const auto bytes = SelfPlayReplay::SerializeEpisode(episode);
 
@@ -279,12 +288,12 @@ std::filesystem::path RunTrainingIteration(
 
         std::vector<fs::path> batches;
         const auto steps = config["training_steps"].get<std::uint32_t>();
+        const auto batchSize = config["batch_size"].get<std::size_t>();
 
         for (std::uint32_t i = 0; i < steps; ++i)
         {
             const auto seed = config["replay_seed"].get<std::uint32_t>() + i;
-            const auto bytes = replay.SampleBatch(
-                config["batch_size"].get<std::size_t>(), seed);
+            const auto bytes = replay.SampleBatch(batchSize, seed);
             const auto name = "batch-" + std::to_string(i) + ".rsbt";
 
             batches.push_back(staging / name);
@@ -299,11 +308,13 @@ std::filesystem::path RunTrainingIteration(
 
         torch::manual_seed(config["training_seed"].get<std::uint32_t>());
 
+        const auto trainingStarted = Clock::now();
         const auto losses = trainer
                                 ? trainer(staging / "initial.pt", batches,
                                           staging / "candidate.pt")
                                 : TrainNative(staging / "initial.pt", batches,
                                               staging / "candidate.pt");
+        const Seconds trainingTime = Clock::now() - trainingStarted;
 
         for (const auto loss : losses)
         {
@@ -318,6 +329,14 @@ std::filesystem::path RunTrainingIteration(
         PolicyValueNetwork candidate;
         candidate->to(torch::kCPU, torch::kFloat32);
         candidate->LoadWeights(staging / "candidate.pt");
+
+        manifest["compute"] = {
+            { "environment_interactions", interactions },
+            { "training_samples",
+              static_cast<std::uint64_t>(steps) * batchSize },
+            { "training_seconds", trainingTime.count() },
+            { "elapsed_seconds", Seconds(Clock::now() - started).count() }
+        };
 
         WriteJson(staging / "manifest.json", manifest);
 

@@ -19,7 +19,7 @@ def main():
         config = {
             "output_dir": "first",
             "episodes": 2,
-            "replay_capacity": 64,
+            "replay_capacity": 16,
             "batch_size": 4,
             "training_steps": 2,
             "simulations": 2,
@@ -74,7 +74,7 @@ def main():
         artifacts += [Path(path) for path in manifest["episodes"] + manifest["batches"]]
         assert all(path.is_file() for path in artifacts)
         assert not (root / "first.pending").exists()
-        count = 0
+        counts = []
         for path, provenance, seed in zip(
             manifest["episodes"],
             manifest["episode_provenance"],
@@ -86,8 +86,13 @@ def main():
             assert (magic, version) == (b"RSEP", 3) and rows > 0
             assert json.loads(data[12 + rows * 26022 : -8]) == provenance
             assert all(provenance[key] == value for key, value in seed.items())
-            count += rows
-        assert manifest["replay_size"] == min(count, config["replay_capacity"])
+            counts.append(rows)
+        count = sum(counts)
+        assert manifest["replay_size"] == config["replay_capacity"] < count
+        compute = manifest["compute"]
+        assert compute["environment_interactions"] == count
+        assert compute["training_samples"] == 8
+        assert 0 < compute["training_seconds"] <= compute["elapsed_seconds"] < math.inf
         for path in map(Path, manifest["batches"]):
             assert struct.unpack_from("<4sII", path.read_bytes()) == (b"RSBT", 1, 4)
 
